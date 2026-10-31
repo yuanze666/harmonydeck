@@ -74,7 +74,7 @@ private struct WindowTransparency: NSViewRepresentable {
         window.titleVisibility = transparent ? .hidden : .visible
         window.hasShadow = !transparent
         if transparent {
-            window.styleMask.insert(.fullSizeContentView)
+            window.styleMask = [.borderless]
             window.contentMinSize = NSSize(width: 240, height: 320)
             let key = ObjectIdentifier(window)
             if Self.savedFrames[key] == nil {
@@ -94,7 +94,7 @@ private struct WindowTransparency: NSViewRepresentable {
                 window.setFrame(frame, display: true, animate: false)
             }
         } else {
-            window.styleMask.remove(.fullSizeContentView)
+            window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
             window.contentMinSize = NSSize(width: 1120, height: 760)
             let key = ObjectIdentifier(window)
             if let saved = Self.savedFrames.removeValue(forKey: key) {
