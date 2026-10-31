@@ -14,13 +14,20 @@ struct HarmonyDeckApp: App {
             PreviewExport.run(path: path)
             exit(0)
         }
-        _model = StateObject(wrappedValue: DeckModel())
+        let model = DeckModel()
+        if CommandLine.arguments.contains("--simple") {
+            model.simpleMode = true
+        }
+        _model = StateObject(wrappedValue: model)
     }
 
     var body: some Scene {
         WindowGroup("HarmonyDeck") {
             ContentView(model: model)
-                .frame(minWidth: 1120, minHeight: 760)
+                .frame(
+                    minWidth: model.simpleMode ? 240 : 1120,
+                    minHeight: model.simpleMode ? 320 : 760
+                )
                 .task { model.bootstrap() }
         }
         .defaultSize(width: 1320, height: 840)

@@ -173,7 +173,6 @@ private struct PhoneBody: View {
             ScreenSurface(model: model)
                 .frame(width: screenWidth, height: screenHeight)
                 .clipShape(RoundedRectangle(cornerRadius: screenRadius, style: .continuous))
-                .shadow(color: .black.opacity(bezel == 0 ? 0.65 : 0), radius: bezel == 0 ? 26 : 0, x: 0, y: 14)
         }
     }
 }
@@ -188,7 +187,7 @@ struct SimplePhoneStage: View {
         GeometryReader { geometry in
             let dims = dimensions(for: geometry.size)
             ZStack {
-                Palette.bg
+                Color.clear
 
                 HStack(spacing: sideGap) {
                     SideKeys(

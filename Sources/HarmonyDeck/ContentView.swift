@@ -38,10 +38,88 @@ struct ContentView: View {
                 }
             }
         }
-        .background(Palette.bg)
+        .background(model.simpleMode ? Color.clear : Palette.bg)
+        .background(WindowTransparency(transparent: model.simpleMode, aspect: model.pixelSize))
         .preferredColorScheme(.dark)
         .sheet(isPresented: $model.showInfo) {
             DeviceInfoSheet(model: model)
         }
+    }
+}
+
+private struct WindowTransparency: NSViewRepresentable {
+    let transparent: Bool
+    let aspect: CGSize
+    @MainActor private static var savedFrames: [ObjectIdentifier: NSRect] = [:]
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        DispatchQueue.main.async { apply(to: view.window) }
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        DispatchQueue.main.async { apply(to: nsView.window) }
+    }
+
+    private func apply(to window: NSWindow?) {
+        guard let window else { return }
+        window.isOpaque = !transparent
+        window.backgroundColor = transparent ? .clear : .windowBackgroundColor
+        window.contentView?.wantsLayer = true
+        window.contentView?.layer?.backgroundColor = transparent
+            ? NSColor.clear.cgColor
+            : NSColor.windowBackgroundColor.cgColor
+        window.titlebarAppearsTransparent = transparent
+        window.titleVisibility = transparent ? .hidden : .visible
+        window.hasShadow = !transparent
+        if transparent {
+            window.styleMask.insert(.fullSizeContentView)
+            window.contentMinSize = NSSize(width: 240, height: 320)
+            let key = ObjectIdentifier(window)
+            if Self.savedFrames[key] == nil {
+                Self.savedFrames[key] = window.frame
+            }
+            let target = simpleWindowSize(for: window)
+            if abs(window.frame.width - target.width) > 1
+                || abs(window.frame.height - target.height) > 1 {
+                var frame = window.frame
+                frame.origin.x += (frame.width - target.width) / 2
+                frame.origin.y += (frame.height - target.height) / 2
+                frame.size = target
+                if let visible = window.screen?.visibleFrame {
+                    frame.origin.x = max(visible.minX, min(frame.origin.x, visible.maxX - target.width))
+                    frame.origin.y = max(visible.minY, min(frame.origin.y, visible.maxY - target.height))
+                }
+                window.setFrame(frame, display: true, animate: false)
+            }
+        } else {
+            window.styleMask.remove(.fullSizeContentView)
+            window.contentMinSize = NSSize(width: 1120, height: 760)
+            let key = ObjectIdentifier(window)
+            if let saved = Self.savedFrames.removeValue(forKey: key) {
+                window.setFrame(saved, display: true, animate: false)
+            }
+        }
+        for buttonType in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+            window.standardWindowButton(buttonType)?.isHidden = transparent
+        }
+    }
+
+    private func simpleWindowSize(for window: NSWindow) -> NSSize {
+        let ratio = aspect.width > 0
+            ? aspect.width / aspect.height
+            : 1320.0 / 2848.0
+        let visible = window.screen?.visibleFrame.size ?? NSSize(width: 1440, height: 900)
+        let maxPhoneHeight = max(480, min(860, visible.height - 90))
+        var phoneHeight = maxPhoneHeight
+        var phoneWidth = phoneHeight * ratio
+        let sideSpace: CGFloat = (40 + 24) * 2
+        let maxWindowWidth = max(360, visible.width * 0.9)
+        if phoneWidth + sideSpace + 56 > maxWindowWidth {
+            phoneWidth = max(240, maxWindowWidth - sideSpace - 56)
+            phoneHeight = phoneWidth / ratio
+        }
+        return NSSize(width: phoneWidth + sideSpace + 56, height: phoneHeight + 34)
     }
 }
