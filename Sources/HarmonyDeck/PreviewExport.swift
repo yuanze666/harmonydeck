@@ -7,6 +7,9 @@ enum PreviewExport {
         _ = NSApplication.shared
 
         let model = DeckModel(preview: true)
+        if CommandLine.arguments.contains("--simple") {
+            model.simpleMode = true
+        }
         let content = ContentView(model: model)
             .frame(width: 1440, height: 900)
             .environment(\.colorScheme, .dark)

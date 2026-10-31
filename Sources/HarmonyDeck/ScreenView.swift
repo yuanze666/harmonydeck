@@ -88,42 +88,12 @@ struct PhoneStage: View {
     }
 
     private func phone(screenWidth: CGFloat, screenHeight: CGFloat) -> some View {
-        let radius = screenWidth * 0.075
-        return ZStack {
-            RoundedRectangle(cornerRadius: radius, style: .continuous)
-                .fill(Color(hex: 0x040506))
-                .frame(width: screenWidth + 22, height: screenHeight + 22)
-                .shadow(color: .black.opacity(0.65), radius: 38, x: 0, y: 24)
-                .overlay(
-                    RoundedRectangle(cornerRadius: radius, style: .continuous)
-                        .strokeBorder(
-                            LinearGradient(
-                                colors: [.white.opacity(0.30), .white.opacity(0.04)],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            ),
-                            lineWidth: 1
-                        )
-                )
-
-            ScreenSurface(model: model)
-                .frame(width: screenWidth, height: screenHeight)
-                .clipShape(RoundedRectangle(cornerRadius: screenWidth * 0.062, style: .continuous))
-                .overlay(alignment: .top) {
-                    ZStack {
-                        Circle()
-                            .fill(Color.black)
-                            .frame(width: 21, height: 21)
-                        Circle()
-                            .stroke(Color.white.opacity(0.08), lineWidth: 1)
-                            .frame(width: 21, height: 21)
-                        Circle()
-                            .fill(Color(hex: 0x101820))
-                            .frame(width: 9, height: 9)
-                    }
-                    .padding(.top, 12)
-                }
-        }
+        PhoneBody(
+            model: model,
+            screenWidth: screenWidth,
+            screenHeight: screenHeight,
+            bezel: 0
+        )
     }
 
     private func errorBanner(_ error: String) -> some View {
@@ -168,6 +138,159 @@ struct PhoneStage: View {
                         .strokeBorder(Palette.warn.opacity(0.25), lineWidth: 1)
                 )
         )
+    }
+}
+
+private struct PhoneBody: View {
+    @ObservedObject var model: DeckModel
+    let screenWidth: CGFloat
+    let screenHeight: CGFloat
+    let bezel: CGFloat
+
+    var body: some View {
+        let screenRadius = screenWidth * 0.062
+
+        ZStack {
+            if bezel > 0 {
+                let outerRadius = screenRadius + bezel
+                RoundedRectangle(cornerRadius: outerRadius, style: .continuous)
+                    .fill(Color(hex: 0x040506))
+                    .frame(width: screenWidth + bezel * 2, height: screenHeight + bezel * 2)
+                    .shadow(color: .black.opacity(0.7), radius: 32, x: 0, y: 20)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: outerRadius, style: .continuous)
+                            .strokeBorder(
+                                LinearGradient(
+                                    colors: [.white.opacity(0.34), .white.opacity(0.035)],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                ),
+                                lineWidth: 1
+                            )
+                    )
+            }
+
+            ScreenSurface(model: model)
+                .frame(width: screenWidth, height: screenHeight)
+                .clipShape(RoundedRectangle(cornerRadius: screenRadius, style: .continuous))
+                .shadow(color: .black.opacity(bezel == 0 ? 0.65 : 0), radius: bezel == 0 ? 26 : 0, x: 0, y: 14)
+        }
+    }
+}
+
+struct SimplePhoneStage: View {
+    @ObservedObject var model: DeckModel
+
+    private let sideButtonWidth: CGFloat = 40
+    private let sideGap: CGFloat = 24
+
+    var body: some View {
+        GeometryReader { geometry in
+            let dims = dimensions(for: geometry.size)
+            ZStack {
+                Palette.bg
+
+                HStack(spacing: sideGap) {
+                    SideKeys(
+                        model: model,
+                        keys: [.back, .home, .recents]
+                    )
+                    .frame(width: sideButtonWidth)
+
+                    PhoneBody(
+                        model: model,
+                        screenWidth: dims.width,
+                        screenHeight: dims.height,
+                        bezel: 0
+                    )
+
+                    SideKeys(
+                        model: model,
+                        keys: [.volumeUp, .volumeDown, .power]
+                    )
+                    .frame(width: sideButtonWidth)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    private func dimensions(for size: CGSize) -> (width: CGFloat, height: CGFloat) {
+        let ratio = model.pixelSize.width > 0
+            ? model.pixelSize.width / model.pixelSize.height
+            : 1272.0 / 2860.0
+        let sideSpace = (sideButtonWidth + sideGap) * 2
+        let maxWidth = max(180, size.width - sideSpace - 56)
+        let maxHeight = max(300, size.height - 34)
+        var height = maxHeight
+        var width = height * ratio
+        if width > maxWidth {
+            width = maxWidth
+            height = width / ratio
+        }
+        return (width, height)
+    }
+}
+
+private struct SideKeys: View {
+    @ObservedObject var model: DeckModel
+    let keys: [DeckKey]
+
+    var body: some View {
+        VStack(spacing: 14) {
+            ForEach(keys, id: \.self) { key in
+                SideKeyButton(model: model, key: key)
+            }
+        }
+        .frame(maxHeight: .infinity, alignment: .center)
+    }
+}
+
+private struct SideKeyButton: View {
+    @ObservedObject var model: DeckModel
+    let key: DeckKey
+
+    var body: some View {
+        Button {
+            model.press(key)
+        } label: {
+            Image(systemName: icon)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundColor(color)
+                .frame(width: 40, height: 40)
+                .background(
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        .fill(Color.black.opacity(0.55))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        .strokeBorder(
+                            key == .power ? Palette.danger.opacity(0.35) : Palette.stroke,
+                            lineWidth: 1
+                        )
+                )
+                .shadow(color: .black.opacity(0.45), radius: 10, x: 0, y: 6)
+        }
+        .buttonStyle(.plain)
+        .disabled(model.frame == nil && !model.h264Active)
+        .opacity((model.frame == nil && !model.h264Active) ? 0.35 : 1)
+        .help(key.title)
+    }
+
+    private var icon: String {
+        switch key {
+        case .back: return "chevron.left"
+        case .home: return "house"
+        case .recents: return "rectangle.on.rectangle"
+        case .power: return "power"
+        case .volumeUp: return "speaker.plus"
+        case .volumeDown: return "speaker.minus"
+        case .wake: return "sun.max"
+        }
+    }
+
+    private var color: Color {
+        key == .power ? Palette.danger : Palette.dim
     }
 }
 

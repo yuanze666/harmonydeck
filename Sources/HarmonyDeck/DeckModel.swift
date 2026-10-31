@@ -42,6 +42,7 @@ final class DeckModel: ObservableObject {
     @Published var infoRows: [InfoRow] = []
     @Published var infoLoading = false
     @Published var showInfo = false
+    @Published var simpleMode = false
     @Published var logs: [LogEntry] = []
 
     let mock = MockPhone()

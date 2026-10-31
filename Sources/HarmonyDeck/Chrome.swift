@@ -492,6 +492,15 @@ struct TopBar: View {
             }
 
             Button {
+                model.simpleMode = true
+            } label: {
+                Label("简约模式", systemImage: "rectangle.compress.vertical")
+            }
+            .buttonStyle(GhostButtonStyle())
+            .help("只保留手机和侧键（⌘⇧M）")
+            .keyboardShortcut("m", modifiers: [.command, .shift])
+
+            Button {
                 model.showInfo = true
             } label: {
                 Label("设备信息", systemImage: "info.circle")
