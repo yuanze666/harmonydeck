@@ -529,12 +529,11 @@ final class DeckModel: ObservableObject {
             log(.info, "60fps 尚未就绪，暂不发送触摸")
             return
         }
-        // First-60fps control path: one native tap on release.
-        perform(
-            "uinput -T -c \(Int(point.x)) \(Int(point.y))",
-            fallback: "uitest uiInput click \(Int(point.x)) \(Int(point.y))",
-            label: "轻触"
-        )
+        // Use the same uitest agent as swipe/long-press. The uinput tap
+        // path can stop reaching the phone even while agent gestures work;
+        // sending down/up here keeps click and drag on one reliable path.
+        h264.tap(point)
+        log(.command, "轻触 · \(Int(point.x)), \(Int(point.y)) · agent")
     }
 
     func doubleTap(_ point: CGPoint) {

@@ -91,7 +91,7 @@ $PATH 中的 hdc
 │   ├─ hdc fport ──► scrcpy_grpc_socket (H.264)       │
 │   ├─ HosStream.java ── gRPC 取流 / 心跳 IDR          │
 │   ├─ AVSampleBufferDisplayLayer → 60fps 画面         │
-│   ├─ uinput -T -c ...（轻触）/ agent D-M-U（滑动）   │
+│   ├─ agent D+20ms+U（轻触）/ D-M-U（滑动）           │
 │   └─ hdc -t <sn> shell "uinput -K -d 2 -u 2"        │
 └─────────────────────────┬───────────────────────────┘
                           │ USB / TCP
@@ -118,14 +118,14 @@ AVSampleBufferDisplayLayer (VideoToolbox)  →  60fps 画面
 
 - 服务器以 `-frameRate 120` 启动，HOScrcpy 的 `frameRefreshInterval` 变成 1，实测 **60.0–60.5 fps**。
 - 静态画面时 HOScrcpy 不推流，Java 桥每 1 秒请求一次 IDR 保活；点击/滑动时自然满帧。
-- 鼠标控制：轻触走 `uinput -T -c`；滑动/长按/滚轮走 uitest agent 的**完整** `touchDown → touchMove* → touchUp`，手机自己识别手势和甩动惯性。底部上滑单独处理为短 Home 手势，避免进入多任务。注意：`uinput -T -m` 只移动触点、不产生按下/抬起，HarmonyOS 会忽略，不能当滑动用。
+- 鼠标控制：轻触/滑动/长按/滚轮都走 uitest agent 的**完整** `touchDown → touchMove* → touchUp`，手机自己识别手势和甩动惯性。轻触是 `D + 20ms + U`，不会像 `uinput -T -c` 那样在部分状态下失效。底部上滑单独处理为短 Home 手势，避免进入多任务。注意：`uinput -T -m` 只移动触点、不产生按下/抬起，HarmonyOS 会忽略，不能当滑动用。
 - 需要 DevEco Studio 的组件；App **不内置**，运行时从安装目录读取。组件缺失或启动失败会显示错误并提供重试，不会回退截图。
 
 ### 输入通道
 
 | 动作 | 主通道 | 备用通道 |
 |---|---|---|
-| 轻触（H.264） | `uinput -T -c x y` | `uitest uiInput click x y` |
+| 轻触（H.264） | agent `D x y` + 20 ms + `U x y` | `uitest uiInput click x y` |
 | 滑动 | agent `touchDown → touchMove* → touchUp` | `uinput -T -g`（需 ≥1 s，慢） |
 | 长按 | agent `touchDown` + 700 ms + `touchUp` | `uitest uiInput longClick x y` |
 | 返回/桌面 | `uinput -K -d 2/1` | `uitest uiInput keyEvent Back/Home` |
