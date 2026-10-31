@@ -322,6 +322,13 @@ struct HDCClient: Sendable {
                 .split(whereSeparator: { $0 == "\t" || $0 == " " })
                 .map(String.init)
             guard let id = parts.first, !id.isEmpty else { continue }
+            let lowerID = id.lowercased()
+            if lowerID == "hdc" || lowerID == "empty" || lowerID == "server" {
+                continue
+            }
+            if !id.contains(":") && id.contains("[") {
+                continue
+            }
 
             var transport = parts.count > 1 ? parts[1] : ""
             var state = parts.count > 2 ? parts[2] : "Connected"
@@ -333,7 +340,17 @@ struct HDCClient: Sendable {
                 }
             }
 
-            let device = Device(id: id, transport: transport, state: state)
+            let upper = transport.uppercased()
+            let kind: DeviceKind
+            switch upper {
+            case "USB": kind = .usb
+            case "TCP": kind = .wifi
+            case "DEMO": kind = .demo
+            default:
+                kind = id.contains(":") ? .wifi : .usb
+            }
+
+            let device = Device(id: id, transport: transport, state: state, kind: kind)
             if let index = devices.firstIndex(where: { $0.id == id }) {
                 if !devices[index].isConnected && device.isConnected {
                     devices[index] = device

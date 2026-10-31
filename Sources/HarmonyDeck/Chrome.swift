@@ -304,7 +304,7 @@ private struct DeviceRow: View {
                 ZStack {
                     RoundedRectangle(cornerRadius: 7, style: .continuous)
                         .fill(selected ? Palette.accent.opacity(0.14) : Color.white.opacity(0.045))
-                    Image(systemName: device.transport == "DEMO" ? "sparkles" : (device.transportLabel == "USB" ? "cable.connector" : "wifi"))
+                    Image(systemName: device.kind.icon)
                         .font(.system(size: 11, weight: .medium))
                         .foregroundColor(selected ? Palette.accent : Palette.dim)
                 }
@@ -316,15 +316,16 @@ private struct DeviceRow: View {
                         .foregroundColor(selected ? Palette.text : Palette.text.opacity(0.82))
                         .lineLimit(1)
                         .truncationMode(.middle)
-                    Text(device.transport == "DEMO" ? "本地渲染 · 已就绪" : (device.isConnected ? "\(device.transportLabel) · \(device.state)" : device.state))
+                    Text(device.kind == .demo ? "本地渲染 · 已就绪" : "\(device.transportLabel) · \(device.state)")
                         .font(.system(size: 8.5))
-                        .foregroundColor(device.isConnected ? Palette.faint : Palette.warn)
+                        .foregroundColor(device.isConnected ? Palette.faint : Palette.danger)
                         .lineLimit(1)
                 }
                 Spacer(minLength: 2)
                 Circle()
-                    .fill(device.isConnected ? Palette.accent : Palette.warn)
-                    .frame(width: 5, height: 5)
+                    .fill(device.isConnected ? Palette.accent : Palette.danger)
+                    .frame(width: 6, height: 6)
+                    .shadow(color: (device.isConnected ? Palette.accent : Palette.danger).opacity(0.45), radius: 2)
                 if selected {
                     Image(systemName: "checkmark")
                         .font(.system(size: 8, weight: .bold))

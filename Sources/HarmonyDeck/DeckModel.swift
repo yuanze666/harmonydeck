@@ -52,6 +52,8 @@ final class DeckModel: ObservableObject {
     private var bootstrapped = false
     private let preferredDeviceID = CommandLine.arguments.value(for: "--device")
     private var refreshing = false
+    private var recoveryInFlight = false
+    private var lastRecoveryAttempt = Date.distantPast
     private var activityToken: NSObjectProtocol?
     // MARK: - Lifecycle
 
@@ -111,7 +113,7 @@ final class DeckModel: ObservableObject {
         if preview {
             isMock = true
             selectedDeviceID = "DEMO"
-            devices = [Device(id: "DEMO", transport: "DEMO", state: "Connected")]
+            devices = [Device(id: "DEMO", transport: "DEMO", state: "Connected", kind: .demo)]
             frame = mock.render()
             pixelSize = mock.size
             statusText = "本地渲染 · 已就绪"
@@ -167,9 +169,7 @@ final class DeckModel: ObservableObject {
                 try? await Task.sleep(nanoseconds: 3_000_000_000)
                 guard let self else { return }
                 if self.isPreview || self.isMock { continue }
-                if !self.isStreaming {
-                    await self.refreshDevices()
-                }
+                await self.refreshDevices()
             }
         }
     }
@@ -203,7 +203,13 @@ final class DeckModel: ObservableObject {
         defer { refreshing = false }
 
         do {
-            let found = try await client.listTargets()
+            var found = try await client.listTargets()
+            let gateway = await HDCClient.defaultGateway()
+            if let gateway {
+                for index in found.indices where found[index].kind == .wifi && found[index].id.hasPrefix("\(gateway):") {
+                    found[index].kind = .hotspot
+                }
+            }
             hdcMissing = false
             devices = found
 
@@ -239,7 +245,6 @@ final class DeckModel: ObservableObject {
 
             if selectedDeviceID == nil {
                 let preferred = found.first(where: { $0.isConnected && $0.id == preferredDeviceID })
-                let gateway = await HDCClient.defaultGateway()
                 let hotspot = gateway.flatMap { gw in
                     found.first(where: { $0.isConnected && $0.id.hasPrefix("\(gw):") })
                 }
@@ -254,14 +259,54 @@ final class DeckModel: ObservableObject {
                     }
                     selectDevice(device)
                 } else {
-                    statusText = found.isEmpty ? "未发现设备" : "设备未授权"
+                    statusText = found.isEmpty ? "未发现设备" : "设备离线"
                 }
+            }
+
+            if !found.contains(where: { $0.isConnected }) {
+                scheduleWirelessRecovery(from: found)
             }
         } catch {
             if devices.isEmpty {
                 statusText = "无法读取设备列表"
             }
             log(.error, "获取设备列表失败：\(error.localizedDescription)")
+        }
+    }
+
+    /// When the only known wireless target is Offline, recycle the local hdc
+    /// server and re-run `tconn`. This is local state only; it does not write
+    /// to the phone. The 6 s throttle prevents a reconnect storm while the
+    /// phone is genuinely unreachable.
+    private func scheduleWirelessRecovery(from found: [Device]) {
+        guard !isPreview, !isMock, !recoveryInFlight else { return }
+        guard Date().timeIntervalSince(lastRecoveryAttempt) > 6 else { return }
+
+        let target = found.first(where: { $0.kind == .hotspot })
+            ?? found.first(where: { $0.kind == .wifi })
+        let stored = wirelessAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+        let address = target?.id ?? (Self.port(from: stored) != nil ? stored : nil)
+        guard let address, Self.port(from: address) != nil else { return }
+
+        recoveryInFlight = true
+        lastRecoveryAttempt = Date()
+        log(.info, "无线目标离线，自动重连 \(address)")
+
+        Task { [weak self] in
+            guard let self, let client = self.client else { return }
+            await client.disconnect(address)
+            await client.restartServer()
+            _ = try? await client.connect(address)
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            await self.refreshDevices()
+            self.recoveryInFlight = false
+
+            if let target = self.devices.first(where: { $0.id == address && $0.isConnected }) {
+                self.selectDevice(target)
+                self.log(.success, "无线连接已恢复 · \(address)")
+            } else {
+                self.log(.error, "自动重连未成功：\(address)，请检查手机无线调试")
+            }
         }
     }
 
@@ -939,7 +984,7 @@ final class DeckModel: ObservableObject {
         selectedDeviceID = "DEMO"
         isMock = true
         if !devices.contains(where: { $0.id == "DEMO" }) {
-            devices.insert(Device(id: "DEMO", transport: "DEMO", state: "Connected"), at: 0)
+            devices.insert(Device(id: "DEMO", transport: "DEMO", state: "Connected", kind: .demo), at: 0)
         }
         pixelSize = mock.size
         refreshMockFrame()
