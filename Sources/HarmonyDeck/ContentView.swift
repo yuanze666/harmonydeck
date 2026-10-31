@@ -8,16 +8,12 @@ struct ContentView: View {
             if model.simpleMode {
                 ZStack(alignment: .topTrailing) {
                     SimplePhoneStage(model: model)
-                    Button {
-                        model.simpleMode = false
-                    } label: {
-                        Label("退出简约", systemImage: "arrow.up.left.and.arrow.down.right")
-                    }
-                    .buttonStyle(GhostButtonStyle())
-                    .keyboardShortcut("m", modifiers: [.command, .shift])
-                    .keyboardShortcut(.escape, modifiers: [])
-                    .padding(16)
-                    .help("退出简约模式（⌘⇧M / Esc）")
+                    Button("退出简约") { model.simpleMode = false }
+                        .keyboardShortcut("m", modifiers: [.command, .shift])
+                        .keyboardShortcut(.escape, modifiers: [])
+                        .frame(width: 0, height: 0)
+                        .opacity(0)
+                        .accessibilityHidden(true)
                 }
             } else {
                 HStack(spacing: 0) {
@@ -77,6 +73,14 @@ private struct WindowTransparency: NSViewRepresentable {
 
         for buttonType in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
             window.standardWindowButton(buttonType)?.isHidden = false
+        }
+        let minimizeButton = window.standardWindowButton(.miniaturizeButton)
+        if transparent {
+            minimizeButton?.target = SimplePanelsController.shared
+            minimizeButton?.action = #selector(SimplePanelsController.minimizeMainWindow)
+        } else {
+            minimizeButton?.target = nil
+            minimizeButton?.action = nil
         }
 
         if transparent {
