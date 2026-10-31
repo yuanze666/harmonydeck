@@ -74,8 +74,8 @@ $PATH 中的 hdc
 
 - **单击画面** = 轻触手机。
 - **按住不动 ≥ 0.55 s** = 长按。
-- **拖动** = 实时触摸滑动（按下/移动/抬起分开发送，手机跟手）。
-- **滚轮 / 触控板双指** = 上下滑动，90 ms 合并一次。
+- **拖动** = 松开时发送一次完整滑动（经典路径，手机自己识别手势和甩动惯性）。
+- **滚轮 / 触控板双指** = 上下滑动，90 ms 合并成一次原生滑动。
 - **底部按键** = 返回、桌面、多任务、音量 ±、电源、唤醒。
 - **文字输入**：先轻触手机上的输入框，再在 Mac 底部输入框打字，回车发送。
 - 顶部可暂停/继续画面、保存当前帧、查看设备信息。
@@ -91,15 +91,14 @@ $PATH 中的 hdc
 │   ├─ hdc fport ──► scrcpy_grpc_socket (H.264)       │
 │   ├─ HosStream.java ── gRPC 取流 / 心跳 IDR          │
 │   ├─ AVSampleBufferDisplayLayer → 60fps 画面         │
-│   ├─ hdc fport ──► uitest_socket (agent 触摸)        │
+│   ├─ hdc shell "uinput -T -c/-m ..." (经典触摸)      │
 │   └─ hdc -t <sn> shell "uinput -K -d 2 -u 2"        │
 └─────────────────────────┬───────────────────────────┘
                           │ USB / TCP
 ┌─────────────────────────▼───────────────────────────┐
 │ HarmonyOS 手机                                      │
 │   uitest 视频扩展 daemon ── H.264 编码               │
-│   uitest agent daemon ── touchDown/Move/Up           │
-│   uinput ── 按键 / 唤醒                              │
+│   uinput ── 触摸 / 按键 / 唤醒                       │
 └─────────────────────────────────────────────────────┘
 ```
 
@@ -119,16 +118,16 @@ AVSampleBufferDisplayLayer (VideoToolbox)  →  60fps 画面
 
 - 服务器以 `-frameRate 120` 启动，HOScrcpy 的 `frameRefreshInterval` 变成 1，实测 **60.0–60.5 fps**。
 - 静态画面时 HOScrcpy 不推流，Java 桥每 1 秒请求一次 IDR 保活；点击/滑动时自然满帧。
-- 60fps 模式下鼠标点击/滑动走 uitest agent 的 JSON-RPC，实测回执 **4–23 ms**；比 `uinput` 的约 0.3 s 快一个数量级。
+- 鼠标控制默认走**经典路径**：松开时发一次完整 `uinput` 触摸，单次约 **0.2–0.5 s**；手机自己识别手势和甩动惯性。底部上滑单独处理为短 Home 手势，避免进入多任务。
 - 需要 DevEco Studio 的组件；App **不内置**，运行时从安装目录读取。组件缺失或启动失败会显示错误并提供重试，不会回退截图。
 
 ### 输入通道
 
 | 动作 | 主通道 | 备用通道 |
 |---|---|---|
-| 轻触（H.264） | uitest agent `touchDown/touchUp` | ≈10–30 ms |
-| 滑动（实时） | agent `touchDown/touchMove/touchUp` | 拖动时约 12ms 节流 |
-| 长按 | agent 按住后抬起 | 无需截图回退 |
+| 轻触（H.264） | `uinput -T -c x y` | `uitest uiInput click x y` · 约 0.2–0.5 s |
+| 滑动 | `uinput -T -m x1 y1 x2 y2 0 duration` | `uitest uiInput swipe ...` · 松开时一次 |
+| 长按 | `uitest uiInput longClick x y` | `uinput -T -l x y` |
 | 返回/桌面 | `uinput -K -d 2/1` | `uitest uiInput keyEvent Back/Home` |
 | 多任务 | `uinput -K -d 2720` | `uitest keyEvent 2720` |
 | 音量/电源 | `uinput -K -d 16/17/18` | `uitest keyEvent 16/17/Power` |
