@@ -179,36 +179,19 @@ private struct PhoneBody: View {
 
 struct SimplePhoneStage: View {
     @ObservedObject var model: DeckModel
-
-    private let sideButtonWidth: CGFloat = 40
-    private let sideGap: CGFloat = 24
+    var sidePanelsVisible = true
 
     var body: some View {
         GeometryReader { geometry in
             let dims = dimensions(for: geometry.size)
             ZStack {
                 Color.clear
-
-                HStack(spacing: sideGap) {
-                    SideKeys(
-                        model: model,
-                        keys: [.back, .home, .recents]
-                    )
-                    .frame(width: sideButtonWidth)
-
-                    PhoneBody(
-                        model: model,
-                        screenWidth: dims.width,
-                        screenHeight: dims.height,
-                        bezel: 0
-                    )
-
-                    SideKeys(
-                        model: model,
-                        keys: [.volumeUp, .volumeDown, .power]
-                    )
-                    .frame(width: sideButtonWidth)
-                }
+                PhoneBody(
+                    model: model,
+                    screenWidth: dims.width,
+                    screenHeight: dims.height,
+                    bezel: 0
+                )
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -218,20 +201,17 @@ struct SimplePhoneStage: View {
         let ratio = model.pixelSize.width > 0
             ? model.pixelSize.width / model.pixelSize.height
             : 1272.0 / 2860.0
-        let sideSpace = (sideButtonWidth + sideGap) * 2
-        let maxWidth = max(180, size.width - sideSpace - 56)
-        let maxHeight = max(300, size.height - 34)
-        var height = maxHeight
-        var width = height * ratio
-        if width > maxWidth {
-            width = maxWidth
-            height = width / ratio
+        var width = size.width
+        var height = width / ratio
+        if height > size.height {
+            height = size.height
+            width = height * ratio
         }
         return (width, height)
     }
 }
 
-private struct SideKeys: View {
+struct SideKeys: View {
     @ObservedObject var model: DeckModel
     let keys: [DeckKey]
 
@@ -245,7 +225,7 @@ private struct SideKeys: View {
     }
 }
 
-private struct SideKeyButton: View {
+struct SideKeyButton: View {
     @ObservedObject var model: DeckModel
     let key: DeckKey
 

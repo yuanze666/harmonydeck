@@ -39,7 +39,7 @@ struct ContentView: View {
             }
         }
         .background(model.simpleMode ? Color.clear : Palette.bg)
-        .background(WindowTransparency(transparent: model.simpleMode, aspect: model.pixelSize))
+        .background(WindowTransparency(model: model, transparent: model.simpleMode, aspect: model.pixelSize))
         .preferredColorScheme(.dark)
         .sheet(isPresented: $model.showInfo) {
             DeviceInfoSheet(model: model)
@@ -48,6 +48,7 @@ struct ContentView: View {
 }
 
 private struct WindowTransparency: NSViewRepresentable {
+    let model: DeckModel
     let transparent: Bool
     let aspect: CGSize
     @MainActor private static var savedFrames: [ObjectIdentifier: NSRect] = [:]
@@ -73,8 +74,12 @@ private struct WindowTransparency: NSViewRepresentable {
         window.titlebarAppearsTransparent = transparent
         window.titleVisibility = transparent ? .hidden : .visible
         window.hasShadow = !transparent
+
+        for buttonType in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+            window.standardWindowButton(buttonType)?.isHidden = false
+        }
+
         if transparent {
-            window.styleMask = [.borderless]
             window.contentMinSize = NSSize(width: 240, height: 320)
             let key = ObjectIdentifier(window)
             if Self.savedFrames[key] == nil {
@@ -93,16 +98,14 @@ private struct WindowTransparency: NSViewRepresentable {
                 }
                 window.setFrame(frame, display: true, animate: false)
             }
+            SimplePanelsController.shared.show(model: model, mainWindow: window)
         } else {
-            window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
             window.contentMinSize = NSSize(width: 1120, height: 760)
+            SimplePanelsController.shared.hide()
             let key = ObjectIdentifier(window)
             if let saved = Self.savedFrames.removeValue(forKey: key) {
                 window.setFrame(saved, display: true, animate: false)
             }
-        }
-        for buttonType in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
-            window.standardWindowButton(buttonType)?.isHidden = transparent
         }
     }
 
@@ -111,15 +114,15 @@ private struct WindowTransparency: NSViewRepresentable {
             ? aspect.width / aspect.height
             : 1320.0 / 2848.0
         let visible = window.screen?.visibleFrame.size ?? NSSize(width: 1440, height: 900)
-        let maxPhoneHeight = max(480, min(860, visible.height - 90))
+        let titlebarHeight = max(24, window.frame.height - window.contentLayoutRect.height)
+        let maxPhoneHeight = max(300, min(860, visible.height - titlebarHeight - 70))
         var phoneHeight = maxPhoneHeight
         var phoneWidth = phoneHeight * ratio
-        let sideSpace: CGFloat = (40 + 24) * 2
-        let maxWindowWidth = max(360, visible.width * 0.9)
-        if phoneWidth + sideSpace + 56 > maxWindowWidth {
-            phoneWidth = max(240, maxWindowWidth - sideSpace - 56)
+        let maxWindowWidth = max(260, visible.width * 0.9)
+        if phoneWidth > maxWindowWidth {
+            phoneWidth = max(240, maxWindowWidth)
             phoneHeight = phoneWidth / ratio
         }
-        return NSSize(width: phoneWidth + sideSpace + 56, height: phoneHeight + 34)
+        return NSSize(width: phoneWidth, height: phoneHeight + titlebarHeight)
     }
 }
