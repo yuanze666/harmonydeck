@@ -264,6 +264,15 @@ struct HDCClient: Sendable {
         return result.combined
     }
 
+    /// Remove a TCP target from the local hdc server. A USB unplug/rebuild can
+    /// leave the target as Unknown/Offline; removing it lets the next `tconn`
+    /// report the real phone-side state instead of "connected, repeat
+    /// operation". This only changes local hdc state, not the phone.
+    func disconnect(_ address: String) async {
+        _ = try? await run(["tconn", address, "-remove"], timeout: 8)
+        try? await Task.sleep(nanoseconds: 400_000_000)
+    }
+
     // MARK: - Parsing
 
     static func parseTargets(_ output: String) -> [Device] {

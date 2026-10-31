@@ -216,6 +216,13 @@ final class DeckModel: ObservableObject {
                         stopH264()
                         frame = nil
                         pixelSize = .zero
+                        // A USB unplug/replug can leave the old target in an
+                        // Unknown state while another transport (usually TCP)
+                        // is still usable. Move to it instead of going idle.
+                        if let fallback = found.first(where: { $0.isConnected && $0.id != current.id }) {
+                            log(.info, "\(current.id) 已断开，切换到 \(fallback.id)")
+                            selectDevice(fallback)
+                        }
                     }
                 } else {
                     selectedDeviceID = nil
@@ -223,6 +230,10 @@ final class DeckModel: ObservableObject {
                     pixelSize = .zero
                     statusText = "设备已断开"
                     log(.info, "设备已断开")
+                    if let fallback = found.first(where: { $0.isConnected }) {
+                        log(.info, "自动切换到可用设备 \(fallback.id)")
+                        selectDevice(fallback)
+                    }
                 }
             }
 
@@ -306,9 +317,41 @@ final class DeckModel: ObservableObject {
             defer { isBusy = false }
             do {
                 let output = try await client.connect(address)
-                log(.success, "无线连接 \(address)\(output.isEmpty ? "" : " · \(output)")")
+                if !output.isEmpty {
+                    log(.info, "hdc 返回：\(output)")
+                }
                 try? await Task.sleep(nanoseconds: 800_000_000)
                 await refreshDevices()
+
+                if let target = devices.first(where: { $0.id == address && $0.isConnected }) {
+                    selectDevice(target)
+                    log(.success, "无线连接已就绪 · \(address)")
+                    return
+                }
+
+                // hdc often answers "Target is connected, repeat operation"
+                // while `list targets` still shows Unknown/Offline. Remove the
+                // local target and reconnect so the real phone state is shown.
+                let state = devices.first(where: { $0.id == address })?.state ?? "未出现"
+                log(.info, "无线目标状态：\(state)，移除本机目标后重试")
+                await client.disconnect(address)
+                _ = try? await client.connect(address)
+                try? await Task.sleep(nanoseconds: 900_000_000)
+                await refreshDevices()
+
+                if let target = devices.first(where: { $0.id == address && $0.isConnected }) {
+                    selectDevice(target)
+                    log(.success, "无线连接已就绪 · \(address)")
+                    return
+                }
+                if let fallback = devices.first(where: { $0.isConnected }) {
+                    selectDevice(fallback)
+                    log(.success, "无线目标未就绪，已切换到可用设备 · \(fallback.id)")
+                    return
+                }
+
+                errorText = "无线目标 \(state)。手机端无线调试可能已关闭，或端口已变化；请在手机「无线调试」页重新确认 IP:端口后重试。"
+                log(.error, "无线连接失败：目标状态 \(state)")
             } catch {
                 errorText = error.localizedDescription
                 log(.error, "无线连接失败：\(error.localizedDescription)")
@@ -352,7 +395,27 @@ final class DeckModel: ObservableObject {
     // MARK: - Streaming
 
     func startH264() {
-        guard !isMock, !isPreview, !h264Starting, let client, let device = selectedDevice else { return }
+        guard !isMock, !isPreview, !h264Starting, let client else { return }
+        guard let device = selectedDevice else {
+            if let fallback = devices.first(where: { $0.isConnected }) {
+                log(.info, "没有选中设备，自动使用 \(fallback.id)")
+                selectDevice(fallback)
+            } else {
+                errorText = "没有可用设备。请检查 USB 或无线连接。"
+                log(.error, "60fps 未启动：没有可用设备")
+            }
+            return
+        }
+        guard device.isConnected else {
+            if let fallback = devices.first(where: { $0.isConnected && $0.id != device.id }) {
+                log(.info, "\(device.id) 已断开，自动切换到 \(fallback.id)")
+                selectDevice(fallback)
+            } else {
+                errorText = "设备 \(device.id) 当前不可用，请重新连接。"
+                log(.error, "60fps 未启动：\(device.id) 不可用")
+            }
+            return
+        }
         h264.stop()
         h264Active = false
         h264Starting = true
