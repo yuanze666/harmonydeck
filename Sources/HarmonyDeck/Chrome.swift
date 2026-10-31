@@ -501,6 +501,16 @@ struct TopBar: View {
             .opacity(hasDevice ? 1 : 0.35)
 
             Button {
+                model.restartH264()
+            } label: {
+                Label("重连画面", systemImage: "arrow.triangle.2.circlepath")
+            }
+            .buttonStyle(GhostButtonStyle())
+            .disabled(!canStream || model.h264Starting)
+            .opacity((canStream && !model.h264Starting) ? 1 : 0.35)
+            .help("手机解锁后画面停在旧帧时，重新初始化 H.264")
+
+            Button {
                 model.saveScreenshot()
             } label: {
                 Label("保存画面", systemImage: "camera")

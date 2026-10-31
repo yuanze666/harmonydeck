@@ -55,6 +55,7 @@ final class DeckModel: ObservableObject {
     private var recoveryInFlight = false
     private var lastRecoveryAttempt = Date.distantPast
     private var activityToken: NSObjectProtocol?
+    private var activationObserver: NSObjectProtocol?
     // MARK: - Lifecycle
 
     init(preview: Bool = false) {
@@ -76,6 +77,14 @@ final class DeckModel: ObservableObject {
             self.frame = image
             if native.width > 0 { self.pixelSize = native }
         }
+        activationObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.restartIfFrameStale() }
+        }
+
         h264.onExit = { [weak self] log in
             guard let self, self.h264Active else { return }
             self.h264Active = false
@@ -629,6 +638,30 @@ final class DeckModel: ObservableObject {
                 log(.error, "60fps 启动失败：\(error.localizedDescription)")
             }
         }
+    }
+
+    /// Recreate the capture/encode/transport pipeline. HOScrcpy can keep
+    /// showing the last lock-screen frame after an unlock; its extension
+    /// needs a fresh start to resume live frames.
+    func restartH264() {
+        guard !isMock, !isPreview, !h264Starting else { return }
+        guard selectedDevice?.isConnected == true else { return }
+        log(.info, "重新初始化 H.264 画面")
+        h264RestartAttempts = 0
+        stopH264()
+        frame = nil
+        Task {
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            startH264()
+        }
+    }
+
+    private func restartIfFrameStale() {
+        guard h264Active, !h264Starting else { return }
+        guard h264.lastFrameAt != .distantPast else { return }
+        guard Date().timeIntervalSince(h264.lastFrameAt) > 4 else { return }
+        log(.info, "画面停在旧帧，自动重连 H.264")
+        restartH264()
     }
 
     func stopH264() {
