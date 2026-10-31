@@ -103,6 +103,28 @@ struct Sidebar: View {
                 Text("手机需处于「无线调试」配对状态")
                     .font(.system(size: 9))
                     .foregroundColor(Palette.faint)
+
+                Button {
+                    model.connectHotspot()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "wifi.router")
+                            .font(.system(size: 10, weight: .semibold))
+                        Text("连接手机热点")
+                            .font(.system(size: 10, weight: .semibold))
+                        Spacer(minLength: 0)
+                        Text("自动识别网关")
+                            .font(.system(size: 9))
+                            .foregroundColor(Palette.faint)
+                    }
+                    .foregroundColor(Palette.text)
+                    .padding(.horizontal, 9)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 30)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(0.045)))
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Palette.stroke))
+                }
+                .buttonStyle(.plain)
             }
 
             HStack(spacing: 8) {

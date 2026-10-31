@@ -274,14 +274,14 @@ final class H264StreamController {
         }
     }
 
-    func start(hdcPath: String, serial: String) async throws {
+    func start(hdcPath: String, serial: String, bitRate: Int = 40_000_000) async throws {
         guard !running else { return }
         let runtime = try prepareRuntime()
 
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             readyContinuation = continuation
             do {
-                try launch(runtime: runtime, hdcPath: hdcPath, serial: serial)
+                try launch(runtime: runtime, hdcPath: hdcPath, serial: serial, bitRate: bitRate)
             } catch {
                 readyContinuation = nil
                 continuation.resume(throwing: error)
@@ -514,14 +514,14 @@ final class H264StreamController {
         return Runtime(java: URL(fileURLWithPath: javaPath), classpath: classpath)
     }
 
-    private func launch(runtime: Runtime, hdcPath: String, serial: String) throws {
+    private func launch(runtime: Runtime, hdcPath: String, serial: String, bitRate: Int) throws {
         let port = Int.random(in: 5100...5900)
         let process = Process()
         process.executableURL = runtime.java
         process.arguments = [
             "-Dcom.google.protobuf.use_unsafe_pre22_gencode=true",
             "-cp", runtime.classpath,
-            "HosStream", hdcPath, serial, String(port)
+            "HosStream", hdcPath, serial, String(port), String(bitRate)
         ]
 
         let stdout = Pipe()

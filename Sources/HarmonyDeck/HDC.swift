@@ -264,6 +264,26 @@ struct HDCClient: Sendable {
         return result.combined
     }
 
+    /// The phone is the default gateway when the Mac is joined to its
+    /// personal hotspot. This only detects the network; joining the hotspot
+    /// itself is still a macOS Wi-Fi action.
+    static func defaultGateway() async -> String? {
+        guard let result = try? await runProcess(
+            executable: URL(fileURLWithPath: "/sbin/route"),
+            arguments: ["-n", "get", "default"],
+            timeout: 4
+        ) else { return nil }
+
+        for line in result.out.split(whereSeparator: \.isNewline) {
+            let text = line.trimmingCharacters(in: .whitespaces)
+            guard text.hasPrefix("gateway:") else { continue }
+            let value = text.replacingOccurrences(of: "gateway:", with: "")
+                .trimmingCharacters(in: .whitespaces)
+            if !value.isEmpty { return value }
+        }
+        return nil
+    }
+
     /// Remove a TCP target from the local hdc server. A USB unplug/rebuild can
     /// leave the target as Unknown/Offline; removing it lets the next `tconn`
     /// report the real phone-side state instead of "connected, repeat

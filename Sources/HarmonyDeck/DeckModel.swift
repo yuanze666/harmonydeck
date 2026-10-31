@@ -16,7 +16,7 @@ final class DeckModel: ObservableObject {
     @Published var isPreview = false
     @Published var isBusy = false
     @Published var statusText = "未连接"
-    @Published var wirelessAddress = ""
+    @Published var wirelessAddress = UserDefaults.standard.string(forKey: "wirelessAddress") ?? ""
 
     // Screen
     @Published var frame: NSImage?
@@ -237,13 +237,25 @@ final class DeckModel: ObservableObject {
                 }
             }
 
-            if selectedDeviceID == nil,
-               let device = found.first(where: { $0.isConnected && $0.id == preferredDeviceID })
-                ?? found.first(where: { $0.isConnected && !$0.id.contains(":") })
-                ?? found.first(where: { $0.isConnected }) {
-                selectDevice(device)
-            } else if selectedDeviceID == nil {
-                statusText = found.isEmpty ? "未发现设备" : "设备未授权"
+            if selectedDeviceID == nil {
+                let preferred = found.first(where: { $0.isConnected && $0.id == preferredDeviceID })
+                let gateway = await HDCClient.defaultGateway()
+                let hotspot = gateway.flatMap { gw in
+                    found.first(where: { $0.isConnected && $0.id.hasPrefix("\(gw):") })
+                }
+                let device = preferred
+                    ?? hotspot
+                    ?? found.first(where: { $0.isConnected && !$0.id.contains(":") })
+                    ?? found.first(where: { $0.isConnected })
+
+                if let device {
+                    if hotspot?.id == device.id && preferred == nil {
+                        log(.info, "检测到手机热点，优先使用 \(device.id)")
+                    }
+                    selectDevice(device)
+                } else {
+                    statusText = found.isEmpty ? "未发现设备" : "设备未授权"
+                }
             }
         } catch {
             if devices.isEmpty {
@@ -324,6 +336,7 @@ final class DeckModel: ObservableObject {
                 await refreshDevices()
 
                 if let target = devices.first(where: { $0.id == address && $0.isConnected }) {
+                    UserDefaults.standard.set(address, forKey: "wirelessAddress")
                     selectDevice(target)
                     log(.success, "无线连接已就绪 · \(address)")
                     return
@@ -342,6 +355,7 @@ final class DeckModel: ObservableObject {
                 await refreshDevices()
 
                 if let target = devices.first(where: { $0.id == address && $0.isConnected }) {
+                    UserDefaults.standard.set(address, forKey: "wirelessAddress")
                     selectDevice(target)
                     log(.success, "无线连接已就绪 · \(address)")
                     return
@@ -359,6 +373,42 @@ final class DeckModel: ObservableObject {
                 log(.error, "无线连接失败：\(error.localizedDescription)")
             }
         }
+    }
+
+    /// The Mac has to join the phone's hotspot in macOS first. Once joined,
+    /// the phone is the default gateway; reuse the port the user already has
+    /// in the wireless field and connect to that gateway.
+    func connectHotspot() {
+        guard !isPreview, !isMock else { return }
+        Task {
+            guard let gateway = await HDCClient.defaultGateway() else {
+                errorText = "没有检测到默认网关。请先在 macOS Wi-Fi 中连接手机热点。"
+                log(.error, "热点连接：未检测到默认网关")
+                return
+            }
+
+            let knownPort = devices
+                .filter { $0.id.hasPrefix("\(gateway):") }
+                .compactMap { Self.port(from: $0.id) }
+                .first
+            guard let port = Self.port(from: wirelessAddress) ?? knownPort else {
+                wirelessAddress = "\(gateway):"
+                errorText = "已检测到手机热点网关 \(gateway)。请在手机「无线调试」页查看端口，填成 \(gateway):端口 后点连接。"
+                log(.info, "热点网关 \(gateway)；等待输入无线调试端口")
+                return
+            }
+
+            wirelessAddress = "\(gateway):\(port)"
+            log(.info, "检测到热点网关 \(gateway)，端口 \(port)")
+            connectWireless()
+        }
+    }
+
+    private static func port(from address: String) -> Int? {
+        guard let last = address.split(separator: ":").last,
+              let port = Int(last),
+              port > 0, port < 65_536 else { return nil }
+        return port
     }
 
     func applyHDCPath(_ url: URL) {
@@ -432,7 +482,12 @@ final class DeckModel: ObservableObject {
                    let size = Self.parseScreenSize(output) {
                     deviceScreenSize = size
                 }
-                try await h264.start(hdcPath: client.executable.path, serial: device.id)
+                // A phone hotspot is usually slower and more variable than USB.
+                // Keep USB at the proven 40 Mbps, but use a lighter stream over
+                // TCP so 60 fps does not collapse into latency spikes.
+                let bitRate = device.transport.uppercased() == "TCP" ? 20_000_000 : 40_000_000
+                log(.info, "H.264 码率 \(bitRate / 1_000_000) Mbps · \(device.transportLabel)")
+                try await h264.start(hdcPath: client.executable.path, serial: device.id, bitRate: bitRate)
                 guard selectedDeviceID == device.id else {
                     h264.stop()
                     h264Starting = false
