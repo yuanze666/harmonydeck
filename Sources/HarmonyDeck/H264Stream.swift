@@ -262,7 +262,6 @@ final class H264StreamController {
     private var fpsStart = Date()
     private var readyContinuation: CheckedContinuation<Void, Error>?
     private(set) var running = false
-    private(set) var lastFrameAt = Date.distantPast
     var nativeSize = CGSize.zero
 
     var onFrame: ((NSImage, CGSize) -> Void)?
@@ -540,7 +539,6 @@ final class H264StreamController {
         self.sawMagic = false
         self.frames = 0
         self.fpsStart = Date()
-        self.lastFrameAt = .distantPast
         self.stderrTail = ""
 
         stdout.fileHandleForReading.readabilityHandler = { [weak self] handle in
@@ -639,7 +637,6 @@ final class H264StreamController {
     private func tickFPS() {
         frames += 1
         let now = Date()
-        lastFrameAt = now
         let elapsed = now.timeIntervalSince(fpsStart)
         if elapsed >= 1.0 {
             onFPS?(Double(frames) / elapsed)
