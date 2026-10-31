@@ -333,10 +333,12 @@ final class DeckModel: ObservableObject {
                 // while `list targets` still shows Unknown/Offline. Remove the
                 // local target and reconnect so the real phone state is shown.
                 let state = devices.first(where: { $0.id == address })?.state ?? "未出现"
-                log(.info, "无线目标状态：\(state)，移除本机目标后重试")
+                log(.info, "无线目标状态：\(state)，移除旧目标并重启本机 hdc 后重试")
+                stopH264()
                 await client.disconnect(address)
+                await client.restartServer()
                 _ = try? await client.connect(address)
-                try? await Task.sleep(nanoseconds: 900_000_000)
+                try? await Task.sleep(nanoseconds: 1_200_000_000)
                 await refreshDevices()
 
                 if let target = devices.first(where: { $0.id == address && $0.isConnected }) {
@@ -350,7 +352,7 @@ final class DeckModel: ObservableObject {
                     return
                 }
 
-                errorText = "无线目标 \(state)。手机端无线调试可能已关闭，或端口已变化；请在手机「无线调试」页重新确认 IP:端口后重试。"
+                errorText = "无线目标 \(state)。已重启本机 hdc 仍不可用；请在手机「无线调试」页关闭再打开，并输入新的 IP:端口。"
                 log(.error, "无线连接失败：目标状态 \(state)")
             } catch {
                 errorText = error.localizedDescription

@@ -273,6 +273,18 @@ struct HDCClient: Sendable {
         try? await Task.sleep(nanoseconds: 400_000_000)
     }
 
+    /// Recycle the Mac-side hdc server. `hdc tconn` can keep returning
+    /// "connected, repeat operation" for a target that is actually Offline;
+    /// removing the target is not enough, the server must be restarted.
+    /// `list targets` lazily starts a fresh server (avoid `hdc start`, which
+    /// can block when the old daemon is wedged).
+    func restartServer() async {
+        _ = try? await run(["kill"], timeout: 3)
+        try? await Task.sleep(nanoseconds: 500_000_000)
+        _ = try? await run(["list", "targets", "-v"], timeout: 8)
+        try? await Task.sleep(nanoseconds: 800_000_000)
+    }
+
     // MARK: - Parsing
 
     static func parseTargets(_ output: String) -> [Device] {
