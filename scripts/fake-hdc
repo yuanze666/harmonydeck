@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+# Minimal hdc stand-in used by the integration smoke test.
+# It serves a static fake frame and logs injected actions.
+set -u
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+FRAME="$ROOT/scripts/fixtures/fake-frame.jpg"
+STATE="${HARMONYDECK_FAKE_STATE:-/tmp/harmonydeck-fake-hdc}"
+mkdir -p "$STATE"
+LOG="$STATE/actions.log"
+
+args=("$@")
+if [[ ${#args[@]} -eq 0 ]]; then exit 0; fi
+
+if [[ "${args[0]}" == "-v" ]]; then
+  echo "Ver: 9.9.9-fake"
+  exit 0
+fi
+
+if [[ "${args[0]}" == "list" ]]; then
+  printf 'FAKE123\tUSB\tConnected\tFAKE123\n'
+  exit 0
+fi
+
+if [[ "${args[0]}" == "tconn" ]]; then
+  echo "connected"
+  exit 0
+fi
+
+if [[ "${args[0]}" == "-t" ]]; then
+  shift 2
+  args=("$@")
+fi
+
+if [[ ${#args[@]} -eq 0 ]]; then exit 0; fi
+command="${args[0]}"
+
+case "$command" in
+  shell)
+    shift
+    cmdline="$*"
+    case "$cmdline" in
+      *"snapshot_display"*)
+        cp "$FRAME" "$STATE/frame.jpg"
+        echo "width: 1272, height: 2860"
+        ;;
+      *"uitest screenCap"*)
+        cp "$FRAME" "$STATE/frame.jpg"
+        echo "screenCap success"
+        ;;
+      *"uitest --version"*)
+        echo "6.0.2.3"
+        ;;
+      *"param get const.product.model"*)
+        echo "FAKE-AL00"
+        ;;
+      *"param get const.product.brand"*)
+        echo "HUAWEI"
+        ;;
+      *"param get const.ohos.fullname"*)
+        echo "OpenHarmony-7.0.0.0"
+        ;;
+      *"param get const.ohos.apiversion"*)
+        echo "22"
+        ;;
+      *"SP_daemon -screen"*)
+        echo "activeMode: 1272x2860, refreshRate=60"
+        ;;
+      *"echo harmonydeck-ok"*)
+        echo "harmonydeck-ok"
+        ;;
+      *"rm -f"*)
+        ;;
+      *)
+        printf '%s\n' "$cmdline" >> "$LOG"
+        ;;
+    esac
+    exit 0
+    ;;
+  file)
+    if [[ "${args[1]:-}" == "recv" && ${#args[@]} -ge 4 ]]; then
+      cp "$STATE/frame.jpg" "${args[3]}"
+      exit 0
+    fi
+    exit 0
+    ;;
+esac
+
+exit 0

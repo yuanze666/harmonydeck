@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleName</key>
+	<string>HarmonyDeck</string>
+	<key>CFBundleDisplayName</key>
+	<string>HarmonyDeck</string>
+	<key>CFBundleIdentifier</key>
+	<string>com.harmonydeck.app</string>
+	<key>CFBundleExecutable</key>
+	<string>HarmonyDeck</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>0.1.0</string>
+	<key>CFBundleVersion</key>
+	<string>1</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>14.0</string>
+	<key>LSMultipleInstancesProhibited</key>
+	<true/>
+	<key>LSArchitecturePriority</key>
+	<array>
+		<string>arm64</string>
+	</array>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.developer-tools</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSPrincipalClass</key>
+	<string>NSApplication</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>HarmonyDeck 通过局域网连接你的 HarmonyOS 手机，进行投屏与远程控制。</string>
+	<key>NSHumanReadableCopyright</key>
+	<string>HarmonyDeck · 本地 hdc 调试工具</string>
+</dict>
+</plist>

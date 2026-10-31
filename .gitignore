@@ -1,0 +1,10 @@
+.build/
+dist/
+export/
+.DS_Store
+*.xcuserstate
+.hdc-home/
+.runtime/
+*.class
+*.zip
+*.log

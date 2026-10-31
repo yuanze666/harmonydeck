@@ -1,0 +1,893 @@
+import AppKit
+import Foundation
+import ImageIO
+import SwiftUI
+import UniformTypeIdentifiers
+
+@MainActor
+final class DeckModel: ObservableObject {
+    // Connection
+    @Published var hdcPath: String
+    @Published var hdcVersion = ""
+    @Published var hdcMissing = false
+    @Published var devices: [Device] = []
+    @Published var selectedDeviceID: String?
+    @Published var isMock = false
+    @Published var isPreview = false
+    @Published var isBusy = false
+    @Published var statusText = "未连接"
+    @Published var wirelessAddress = ""
+
+    // Screen
+    @Published var frame: NSImage?
+    @Published var pixelSize: CGSize = .zero
+    @Published var deviceScreenSize: CGSize = .zero
+    @Published var h264Active = false
+    @Published var h264Starting = false
+    let h264 = H264StreamController()
+    private var h264RestartAttempts = 0
+    @Published var isStreaming = false
+    @Published var fps: Double = 0
+    @Published var latencyMS: Int = 0
+    @Published var stageMessage: String?
+    @Published var errorText: String?
+    @Published var lastTouch: CGPoint?
+    private var scrollTouchActive = false
+    private var scrollTouchPoint: CGPoint = .zero
+    private var scrollAccumulator: CGFloat = 0
+    private var scrollEndTask: Task<Void, Never>?
+
+    // Input / info
+    @Published var textDraft = ""
+    @Published var infoRows: [InfoRow] = []
+    @Published var infoLoading = false
+    @Published var showInfo = false
+    @Published var logs: [LogEntry] = []
+
+    let mock = MockPhone()
+
+    private var client: HDCClient?
+    private var pollTask: Task<Void, Never>?
+    private var actionChain: Task<Void, Never>?
+    private var bootstrapped = false
+    private let preferredDeviceID = CommandLine.arguments.value(for: "--device")
+    private var refreshing = false
+    private var activityToken: NSObjectProtocol?
+    // MARK: - Lifecycle
+
+    init(preview: Bool = false) {
+        try? "".write(to: URL(fileURLWithPath: "/tmp/harmonydeck.log"), atomically: false, encoding: .utf8)
+        isPreview = preview
+        let argumentPath = CommandLine.arguments.value(for: "--hdc")
+        let savedPath = UserDefaults.standard.string(forKey: "hdcPath")
+        hdcPath = argumentPath ?? savedPath ?? ""
+
+        h264.onFPS = { [weak self] value in
+            guard let self, self.h264Active else { return }
+            self.fps = min(value, 60.0)
+        }
+        h264.onInputLatency = { [weak self] ms in
+            self?.log(.command, "触摸回执 · \(ms) ms")
+        }
+        h264.onFrame = { [weak self] image, native in
+            guard let self, self.h264Active else { return }
+            self.frame = image
+            if native.width > 0 { self.pixelSize = native }
+        }
+        h264.onExit = { [weak self] log in
+            guard let self, self.h264Active else { return }
+            self.h264Active = false
+            self.h264Starting = false
+            self.isStreaming = false
+            self.fps = 0
+            self.endActivity()
+            self.log(.error, "60fps 流退出：\(log.suffix(4000))")
+
+            // Retry once on a transient helper exit; never fall back to
+            // screenshot streaming.
+            if self.h264RestartAttempts < 1 {
+                self.h264RestartAttempts += 1
+                self.errorText = "60fps 流断开，正在自动重连…"
+                Task {
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                    await MainActor.run { self.startH264() }
+                }
+            } else {
+                self.errorText = "60fps 流已断开，请点「继续 60fps」重试"
+                self.stageMessage = "60fps 已断开"
+            }
+        }
+        h264.onError = { [weak self] message in
+            self?.log(.error, "60fps：\(message)")
+        }
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.h264.stop() }
+        }
+
+        if preview {
+            isMock = true
+            selectedDeviceID = "DEMO"
+            devices = [Device(id: "DEMO", transport: "DEMO", state: "Connected")]
+            frame = mock.render()
+            pixelSize = mock.size
+            statusText = "本地渲染 · 已就绪"
+            if let url = HDCClient.discover(preferred: hdcPath) {
+                hdcPath = url.path
+            }
+            populateMockInfo()
+            logs = [
+                LogEntry(level: .success, text: "演示设备已就绪"),
+                LogEntry(level: .info, text: "点击图标、拖动翻页试试"),
+                LogEntry(level: .command, text: "轻触 512, 1480 · 96 ms"),
+                LogEntry(level: .command, text: "滑动 900,1900 → 900,900 · 188 ms"),
+                LogEntry(level: .success, text: "已写入备忘录：明天评审交互稿"),
+                LogEntry(level: .command, text: "按键 · 返回 · 112 ms"),
+                LogEntry(level: .info, text: "滚轮 → 上下滑动已启用"),
+                LogEntry(level: .success, text: "演示会话持续运行中")
+            ]
+            return
+        }
+
+        if let url = HDCClient.discover(preferred: hdcPath) {
+            client = HDCClient(executable: url)
+            hdcPath = url.path
+        } else {
+            hdcMissing = true
+            statusText = "未找到 hdc"
+        }
+
+        if CommandLine.arguments.contains("--mock") {
+            enterMock()
+        }
+    }
+
+    func bootstrap() {
+        guard !bootstrapped, !isPreview else { return }
+        bootstrapped = true
+
+        guard let client else {
+            log(.error, "未找到 hdc，请安装 DevEco Studio 或手动选择")
+            return
+        }
+
+        Task {
+            if let version = try? await client.version() {
+                self.hdcVersion = version
+                self.log(.info, "hdc \(version)")
+            }
+            await self.refreshDevices()
+        }
+
+        pollTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                guard let self else { return }
+                if self.isPreview || self.isMock { continue }
+                if !self.isStreaming {
+                    await self.refreshDevices()
+                }
+            }
+        }
+    }
+
+    var selectedDevice: Device? {
+        devices.first { $0.id == selectedDeviceID }
+    }
+
+    var isLive: Bool {
+        isStreaming || isMock
+    }
+
+    var selectedDisplayName: String {
+        if isMock { return "演示设备" }
+        if let model = infoRows.first(where: { $0.key == "型号" })?.value, !model.isEmpty {
+            return model
+        }
+        return selectedDeviceID ?? "未选择设备"
+    }
+
+    // MARK: - Devices
+
+    func refreshDevices() async {
+        guard !isMock, !isPreview, !refreshing else { return }
+        guard let client else {
+            hdcMissing = true
+            return
+        }
+
+        refreshing = true
+        defer { refreshing = false }
+
+        do {
+            let found = try await client.listTargets()
+            hdcMissing = false
+            devices = found
+
+            if let selected = selectedDeviceID {
+                if let current = found.first(where: { $0.id == selected }) {
+                    statusText = current.isConnected
+                        ? "\(current.id) · \(current.transportLabel)"
+                        : "\(current.id) · \(current.state)"
+                    if !current.isConnected {
+                        stopH264()
+                        frame = nil
+                        pixelSize = .zero
+                    }
+                } else {
+                    selectedDeviceID = nil
+                    frame = nil
+                    pixelSize = .zero
+                    statusText = "设备已断开"
+                    log(.info, "设备已断开")
+                }
+            }
+
+            if selectedDeviceID == nil,
+               let device = found.first(where: { $0.isConnected && $0.id == preferredDeviceID })
+                ?? found.first(where: { $0.isConnected && !$0.id.contains(":") })
+                ?? found.first(where: { $0.isConnected }) {
+                selectDevice(device)
+            } else if selectedDeviceID == nil {
+                statusText = found.isEmpty ? "未发现设备" : "设备未授权"
+            }
+        } catch {
+            if devices.isEmpty {
+                statusText = "无法读取设备列表"
+            }
+            log(.error, "获取设备列表失败：\(error.localizedDescription)")
+        }
+    }
+
+    func selectDevice(_ device: Device) {
+        guard !isMock, !isPreview else { return }
+        guard device.isConnected else {
+            errorText = "设备 \(device.id) 当前状态为 \(device.state)，请先在手机上允许调试。"
+            return
+        }
+        if selectedDeviceID == device.id, isStreaming { return }
+
+        if selectedDeviceID != device.id {
+            stopH264()
+        }
+        if selectedDeviceID != device.id {
+            frame = nil
+            pixelSize = .zero
+            lastTouch = nil
+            infoRows = []
+        }
+        selectedDeviceID = device.id
+        errorText = nil
+        stageMessage = "正在连接设备…"
+        Task { await connect(to: device) }
+    }
+
+    private func connect(to device: Device) async {
+        guard let client else { return }
+        isBusy = true
+        statusText = "\(device.id) · 正在连接"
+        defer { isBusy = false }
+
+        do {
+            _ = try await client.shell(device: device.id, "echo harmonydeck-ok", timeout: 8)
+            hdcMissing = false
+            guard selectedDeviceID == device.id else { return }
+            statusText = "\(device.id) · \(device.transportLabel)"
+            log(.success, "已连接 \(device.id)")
+        } catch {
+            guard selectedDeviceID == device.id else { return }
+            stageMessage = "连接失败"
+            errorText = error.localizedDescription
+            statusText = "连接失败"
+            log(.error, "连接失败：\(error.localizedDescription)")
+            return
+        }
+
+        await loadDeviceInfo(for: device.id)
+        startH264()
+    }
+
+    func connectWireless() {
+        let address = wirelessAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !address.isEmpty else {
+            errorText = "请输入手机的 IP:端口，例如 192.0.2.10:5555"
+            return
+        }
+        guard let client else {
+            errorText = "没有可用的 hdc"
+            return
+        }
+
+        Task {
+            isBusy = true
+            defer { isBusy = false }
+            do {
+                let output = try await client.connect(address)
+                log(.success, "无线连接 \(address)\(output.isEmpty ? "" : " · \(output)")")
+                try? await Task.sleep(nanoseconds: 800_000_000)
+                await refreshDevices()
+            } catch {
+                errorText = error.localizedDescription
+                log(.error, "无线连接失败：\(error.localizedDescription)")
+            }
+        }
+    }
+
+    func applyHDCPath(_ url: URL) {
+        Task {
+            do {
+                let candidate = HDCClient(executable: url)
+                let version = try await candidate.version()
+                self.client = candidate
+                self.hdcPath = url.path
+                self.hdcVersion = version
+                self.hdcMissing = false
+                UserDefaults.standard.set(url.path, forKey: "hdcPath")
+                self.log(.success, "hdc 已就绪：\(version)")
+                self.errorText = nil
+                await self.refreshDevices()
+            } catch {
+                self.errorText = "该文件不是可用的 hdc：\(error.localizedDescription)"
+                self.log(.error, "切换 hdc 失败：\(error.localizedDescription)")
+            }
+        }
+    }
+
+    func chooseHDC() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.message = "选择 hdc 可执行文件（通常在 DevEco Studio 的 SDK 目录内）"
+        panel.prompt = "使用"
+        panel.begin { [weak self] response in
+            guard response == .OK, let url = panel.url else { return }
+            Task { @MainActor in self?.applyHDCPath(url) }
+        }
+    }
+
+    // MARK: - Streaming
+
+    func startH264() {
+        guard !isMock, !isPreview, !h264Starting, let client, let device = selectedDevice else { return }
+        h264.stop()
+        h264Active = false
+        h264Starting = true
+        errorText = nil
+        stageMessage = "正在启动 60fps H.264…"
+        statusText = "\(device.id) · 启动 60fps"
+
+        Task {
+            do {
+                if deviceScreenSize == .zero,
+                   let output = try? await client.shell(device: device.id, "SP_daemon -screen", timeout: 8),
+                   let size = Self.parseScreenSize(output) {
+                    deviceScreenSize = size
+                }
+                try await h264.start(hdcPath: client.executable.path, serial: device.id)
+                guard selectedDeviceID == device.id else {
+                    h264.stop()
+                    h264Starting = false
+                    return
+                }
+                h264Active = true
+                h264Starting = false
+                isStreaming = true
+                stageMessage = nil
+                if deviceScreenSize.width > 0 { pixelSize = deviceScreenSize }
+                h264.nativeSize = pixelSize
+                statusText = "\(device.id) · 60fps H.264"
+                beginActivity()
+                log(.success, "60fps H.264 已启动")
+                if ProcessInfo.processInfo.environment["HARMONYDECK_DUMP"] != nil {
+                    Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+                        guard let self, let image = self.h264.player.displayedImage(),
+                              let tiff = image.tiffRepresentation,
+                              let bitmap = NSBitmapImageRep(data: tiff),
+                              let png = bitmap.representation(using: .png, properties: [:]) else { return }
+                        try? png.write(to: URL(fileURLWithPath: "/tmp/hd-dump.png"))
+                    }
+                }
+                Task {
+                    try? await Task.sleep(nanoseconds: 10_000_000_000)
+                    if self.h264Active { self.h264RestartAttempts = 0 }
+                }
+
+                if let raw = CommandLine.arguments.value(for: "--debug-tap") {
+                    let parts = raw.split(separator: ",")
+                    if parts.count == 2,
+                       let x = Double(parts[0]), let y = Double(parts[1]) {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+                            self?.tap(CGPoint(x: x, y: y))
+                        }
+                    }
+                }
+
+                if let raw = CommandLine.arguments.value(for: "--debug-swipe") {
+                    let parts = raw.split(separator: ",")
+                    if parts.count == 4,
+                       let x1 = Double(parts[0]), let y1 = Double(parts[1]),
+                       let x2 = Double(parts[2]), let y2 = Double(parts[3]) {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+                            self?.swipe(from: CGPoint(x: x1, y: y1),
+                                        to: CGPoint(x: x2, y: y2),
+                                        durationMS: 500)
+                        }
+                    }
+                }
+
+                if let raw = CommandLine.arguments.value(for: "--debug-flick") {
+                    let parts = raw.split(separator: ",")
+                    if parts.count == 4,
+                       let x1 = Double(parts[0]), let y1 = Double(parts[1]),
+                       let x2 = Double(parts[2]), let y2 = Double(parts[3]) {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+                            self?.swipe(from: CGPoint(x: x1, y: y1),
+                                        to: CGPoint(x: x2, y: y2),
+                                        durationMS: 90)
+                        }
+                    }
+                }
+
+                // Prime the encoder: HOScrcpy only emits frames when the
+                // screen changes, and volume keys produce a harmless overlay.
+                Task {
+                    _ = try? await client.shell(device: device.id, "uinput -K -d 16 -u 16", timeout: 5)
+                    try? await Task.sleep(nanoseconds: 250_000_000)
+                    _ = try? await client.shell(device: device.id, "uinput -K -d 17 -u 17", timeout: 5)
+                }
+
+                if CommandLine.arguments.contains("--h264-debug") {
+                    Task {
+                        try? await Task.sleep(nanoseconds: 4_000_000_000)
+                        if let image = h264.player.displayedImage(),
+                           let tiff = image.tiffRepresentation,
+                           let bitmap = NSBitmapImageRep(data: tiff),
+                           let png = bitmap.representation(using: .png, properties: [:]) {
+                            try? png.write(to: URL(fileURLWithPath: "/tmp/h264-frame.png"))
+                            log(.info, "H.264 调试帧已写入 /tmp/h264-frame.png")
+                        } else {
+                            log(.error, "H.264 未取到已显示帧")
+                        }
+                    }
+                }
+            } catch {
+                h264Starting = false
+                h264Active = false
+                h264.stop()
+                errorText = error.localizedDescription
+                stageMessage = "60fps 启动失败"
+                statusText = "\(device.id) · 60fps 启动失败"
+                log(.error, "60fps 启动失败：\(error.localizedDescription)")
+            }
+        }
+    }
+
+    func stopH264() {
+        guard h264Active || h264Starting else { return }
+        h264Active = false
+        h264Starting = false
+        h264.stop()
+        isStreaming = false
+        fps = 0
+        endActivity()
+        statusText = selectedDeviceID.map { "\($0) · 已暂停" } ?? "未连接"
+    }
+
+    static func parseScreenSize(_ text: String) -> CGSize? {
+        let numbers = text
+            .components(separatedBy: CharacterSet.decimalDigits.inverted)
+            .compactMap(Int.init)
+        guard numbers.count >= 2, numbers[0] > 0, numbers[1] > 0 else { return nil }
+        return CGSize(width: numbers[0], height: numbers[1])
+    }
+
+    func toggleStreaming() {
+        guard !isMock else { return }
+        if h264Active || h264Starting {
+            stopH264()
+            statusText = selectedDeviceID.map { "\($0) · 已暂停" } ?? "未连接"
+            log(.info, "已暂停 60fps")
+            return
+        }
+        if selectedDeviceID == nil, let device = devices.first(where: { $0.isConnected }) {
+            selectDevice(device)
+        } else {
+            startH264()
+        }
+    }
+
+    private func beginActivity() {
+        guard activityToken == nil else { return }
+        activityToken = ProcessInfo.processInfo.beginActivity(
+            options: [.idleDisplaySleepDisabled, .idleSystemSleepDisabled, .userInitiated],
+            reason: "HarmonyDeck 正在投屏与控制设备"
+        )
+    }
+
+    private func endActivity() {
+        guard let token = activityToken else { return }
+        ProcessInfo.processInfo.endActivity(token)
+        activityToken = nil
+    }
+
+    // MARK: - Input
+
+    func tap(_ point: CGPoint) {
+        lastTouch = point
+        if isMock {
+            mock.tap(point)
+            refreshMockFrame()
+            log(.command, "轻触 \(Int(point.x)), \(Int(point.y))")
+            return
+        }
+        guard selectedDeviceID != nil else { return }
+        guard h264Active else {
+            log(.info, "60fps 尚未就绪，暂不发送触摸")
+            return
+        }
+        // First-60fps control path: one native tap on release.
+        perform(
+            "uinput -T -c \(Int(point.x)) \(Int(point.y))",
+            fallback: "uitest uiInput click \(Int(point.x)) \(Int(point.y))",
+            label: "轻触"
+        )
+    }
+
+    func doubleTap(_ point: CGPoint) {
+        lastTouch = point
+        if isMock {
+            mock.tap(point)
+            refreshMockFrame()
+            return
+        }
+        guard selectedDeviceID != nil else { return }
+        guard h264Active else { return }
+        h264.doubleTap(point)
+        log(.command, "双击 · \(Int(point.x)), \(Int(point.y)) · 低延迟")
+    }
+
+    func touchDown(_ point: CGPoint) {
+        guard h264Active else { return }
+        lastTouch = point
+        h264.touchDown(point)
+    }
+
+    func touchMove(_ point: CGPoint) {
+        guard h264Active else { return }
+        lastTouch = point
+        h264.touchMove(point)
+    }
+
+    func touchUp(_ point: CGPoint) {
+        guard h264Active else { return }
+        lastTouch = point
+        h264.touchUp(point)
+    }
+
+    func flick(from start: CGPoint, at point: CGPoint, velocity: CGVector) {
+        guard h264Active else { return }
+        lastTouch = point
+        h264.flick(at: point, velocity: velocity)
+        log(.command, "甩动 · \(Int(velocity.dx)), \(Int(velocity.dy)) px/s")
+    }
+
+    func homeSwipe(from start: CGPoint) {
+        guard h264Active, pixelSize.height > 0 else { return }
+        let target = CGPoint(
+            x: start.x,
+            y: max(0, start.y - pixelSize.height * 0.12)
+        )
+        legacySwipe(from: start, to: target, durationMS: 80)
+        log(.command, "底部上滑 · 回到桌面")
+    }
+
+    func longPress(_ point: CGPoint) {
+        lastTouch = point
+        if isMock {
+            mock.tap(point)
+            refreshMockFrame()
+            log(.command, "长按 \(Int(point.x)), \(Int(point.y))")
+            return
+        }
+        guard selectedDeviceID != nil else { return }
+        guard h264Active else { return }
+        perform(
+            "uitest uiInput longClick \(Int(point.x)) \(Int(point.y))",
+            fallback: "uinput -T -l \(Int(point.x)) \(Int(point.y))",
+            label: "长按"
+        )
+    }
+
+    func swipe(from start: CGPoint, to end: CGPoint, durationMS: Int) {
+        lastTouch = end
+        if isMock {
+            mock.swipe(from: start, to: end)
+            refreshMockFrame()
+            log(.command, "滑动 \(Int(start.x)),\(Int(start.y)) → \(Int(end.x)),\(Int(end.y))")
+            return
+        }
+        guard selectedDeviceID != nil else { return }
+        guard h264Active, pixelSize.height > 0 else { return }
+        if start.y >= pixelSize.height * 0.94, end.y < start.y {
+            homeSwipe(from: start)
+            return
+        }
+        let duration = max(80, min(1200, durationMS))
+        legacySwipe(from: start, to: end, durationMS: duration)
+    }
+
+    private func legacySwipe(from start: CGPoint, to end: CGPoint, durationMS: Int) {
+        let x1 = Int(start.x), y1 = Int(start.y)
+        let x2 = Int(end.x), y2 = Int(end.y)
+        let duration = max(80, min(1200, durationMS))
+        perform(
+            "uinput -T -m \(x1) \(y1) \(x2) \(y2) 0 \(duration)",
+            fallback: "uitest uiInput swipe \(x1) \(y1) \(x2) \(y2) \(duration)",
+            label: "滑动"
+        )
+        log(.command, "滑动 · \(x1),\(y1) → \(x2),\(y2) · \(duration)ms · 经典")
+    }
+
+    func scroll(_ delta: CGFloat, at point: CGPoint) {
+        if isMock {
+            mock.scroll(delta, at: point)
+            refreshMockFrame()
+            return
+        }
+        guard selectedDeviceID != nil, pixelSize.height > 0, h264Active else { return }
+        let step = max(-380, min(380, delta * 2.0))
+        if abs(step) < 0.2 { return }
+
+        // Classic scroll path: merge a burst of wheel events into one native
+        // swipe, so the phone sees a real gesture rather than hundreds of
+        // separate touch moves.
+        scrollAccumulator += step
+        scrollTouchPoint = point
+        scrollEndTask?.cancel()
+        scrollEndTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 90_000_000)
+            guard let self, !Task.isCancelled else { return }
+            let distance = max(-380, min(380, self.scrollAccumulator))
+            self.scrollAccumulator = 0
+            guard abs(distance) > 1 else { return }
+            let start = self.scrollTouchPoint
+            let end = CGPoint(
+                x: start.x,
+                y: min(self.pixelSize.height - 6, max(6, start.y - distance))
+            )
+            self.legacySwipe(from: start, to: end, durationMS: 120)
+            self.log(.command, "滚轮 · 经典滑动 \(Int(distance))")
+        }
+    }
+
+    func press(_ key: DeckKey) {
+        if isMock {
+            mock.press(key)
+            refreshMockFrame()
+            log(.command, "按键 · \(key.title)")
+            return
+        }
+        guard selectedDeviceID != nil else { return }
+
+        switch key {
+        case .back:
+            perform("uinput -K -d 2 -u 2", fallback: "uitest uiInput keyEvent Back", label: "返回")
+        case .home:
+            perform("uinput -K -d 1 -u 1", fallback: "uitest uiInput keyEvent Home", label: "桌面")
+        case .recents:
+            perform("uinput -K -d 2720 -u 2720", fallback: "uitest uiInput keyEvent 2720", label: "多任务")
+        case .power:
+            perform("uinput -K -d 18 -u 18", fallback: "uitest uiInput keyEvent Power", label: "电源")
+        case .volumeUp:
+            perform("uinput -K -d 16 -u 16", fallback: "uitest uiInput keyEvent 16", label: "音量 +")
+        case .volumeDown:
+            perform("uinput -K -d 17 -u 17", fallback: "uitest uiInput keyEvent 17", label: "音量 −")
+        case .wake:
+            perform("power-shell wakeup", fallback: nil, label: "唤醒")
+        }
+    }
+
+    func sendText() {
+        let raw = textDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return }
+        let cleaned = raw
+            .replacingOccurrences(of: "\r", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+
+        if isMock {
+            mock.input(cleaned)
+            refreshMockFrame()
+            textDraft = ""
+            log(.success, "已写入演示备忘录：\(cleaned)")
+            return
+        }
+        guard selectedDeviceID != nil else { return }
+
+        let escaped = cleaned.replacingOccurrences(of: "'", with: "'\\''")
+        if let point = lastTouch {
+            perform(
+                "uitest uiInput inputText \(Int(point.x)) \(Int(point.y)) '\(escaped)'",
+                fallback: "uitest uiInput text '\(escaped)'",
+                label: "输入文字"
+            )
+        } else {
+            perform(
+                "uitest uiInput text '\(escaped)'",
+                fallback: nil,
+                label: "输入文字"
+            )
+        }
+        textDraft = ""
+    }
+
+    private func perform(_ command: String, fallback: String?, label: String) {
+        guard let client, let device = selectedDeviceID else { return }
+        let previous = actionChain
+        actionChain = Task { [weak self] in
+            _ = await previous?.value
+            guard let self else { return }
+            do {
+                let started = Date()
+                try await client.shell(device: device, command, timeout: 12)
+                let elapsed = Int(Date().timeIntervalSince(started) * 1000)
+                self.log(.command, "\(label) · \(elapsed) ms")
+            } catch {
+                if let fallback {
+                    do {
+                        _ = try await client.shell(device: device, fallback, timeout: 12)
+                        self.log(.success, "\(label) · 备用通道")
+                        return
+                    } catch {
+                        // Report the primary error below.
+                    }
+                }
+                self.log(.error, "\(label)失败：\(error.localizedDescription)")
+                self.errorText = error.localizedDescription
+            }
+        }
+    }
+
+    // MARK: - Device info & misc
+
+    private func loadDeviceInfo(for device: String) async {
+        guard let client else { return }
+        infoLoading = true
+        defer { infoLoading = false }
+
+        let probes: [(String, String)] = [
+            ("型号", "param get const.product.model"),
+            ("品牌", "param get const.product.brand"),
+            ("系统", "param get const.ohos.fullname"),
+            ("API", "param get const.ohos.apiversion"),
+            ("Uitest", "uitest --version"),
+            ("屏幕", "SP_daemon -screen")
+        ]
+
+        var rows: [InfoRow] = []
+        for (key, command) in probes {
+            guard let output = try? await client.shell(device: device, command, timeout: 8) else {
+                continue
+            }
+            let value = cleanInfo(output)
+            if key == "屏幕", let size = Self.parseScreenSize(output) {
+                deviceScreenSize = size
+            }
+            if !value.isEmpty {
+                rows.append(InfoRow(key: key, value: value))
+            }
+        }
+
+        if rows.isEmpty {
+            rows.append(InfoRow(key: "状态", value: "设备未返回可读信息"))
+        }
+        rows.append(InfoRow(key: "通道", value: "hdc · uitest / uinput"))
+        infoRows = rows
+    }
+
+    private func cleanInfo(_ output: String) -> String {
+        let lines = output
+            .split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        guard !lines.isEmpty else { return "" }
+
+        if lines.count == 1, let line = lines.first, line.contains("=") {
+            return line.components(separatedBy: "=").dropFirst().joined(separator: "=")
+                .trimmingCharacters(in: .whitespaces)
+        }
+        return lines.prefix(3).joined(separator: " · ")
+    }
+
+    func saveScreenshot() {
+        guard h264Active, let image = h264.player.displayedImage() else { return }
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyyMMdd-HHmmss"
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.png]
+        panel.nameFieldStringValue = "HarmonyDeck-\(formatter.string(from: Date())).png"
+        panel.canCreateDirectories = true
+        panel.begin { response in
+            guard response == .OK, let url = panel.url else { return }
+
+            guard let tiff = image.tiffRepresentation,
+                  let bitmap = NSBitmapImageRep(data: tiff),
+                  let png = bitmap.representation(using: .png, properties: [:]) else { return }
+            try? png.write(to: url)
+        }
+    }
+
+    func enterMock() {
+        stopH264()
+        selectedDeviceID = "DEMO"
+        isMock = true
+        if !devices.contains(where: { $0.id == "DEMO" }) {
+            devices.insert(Device(id: "DEMO", transport: "DEMO", state: "Connected"), at: 0)
+        }
+        pixelSize = mock.size
+        refreshMockFrame()
+        populateMockInfo()
+        statusText = "本地渲染 · 已就绪"
+        log(.info, "进入演示模式")
+    }
+
+    func exitMock() {
+        guard isMock else { return }
+        isMock = false
+        selectedDeviceID = nil
+        devices.removeAll { $0.id == "DEMO" }
+        frame = nil
+        pixelSize = .zero
+        lastTouch = nil
+        statusText = "未连接"
+        log(.info, "退出演示模式")
+        Task { await refreshDevices() }
+    }
+
+    private func refreshMockFrame() {
+        frame = mock.render()
+        pixelSize = mock.size
+    }
+
+    private func populateMockInfo() {
+        infoRows = [
+            InfoRow(key: "型号", value: "HarmonyDeck 演示设备"),
+            InfoRow(key: "系统", value: "HarmonyOS 7（本地模拟）"),
+            InfoRow(key: "API", value: "22"),
+            InfoRow(key: "屏幕", value: "1272 × 2860 @ 60 Hz"),
+            InfoRow(key: "通道", value: "Core Graphics · 本地渲染")
+        ]
+    }
+
+    func log(_ level: LogEntry.Level, _ text: String) {
+        logs.append(LogEntry(level: level, text: text))
+        if logs.count > 160 {
+            logs.removeFirst(logs.count - 160)
+        }
+        let line = "\(Date().formatted(date: .omitted, time: .standard)) [\(level)] \(text)\n"
+        let url = URL(fileURLWithPath: "/tmp/harmonydeck.log")
+        if !FileManager.default.fileExists(atPath: url.path) {
+            FileManager.default.createFile(atPath: url.path, contents: nil)
+        }
+        if let handle = try? FileHandle(forWritingTo: url) {
+            handle.seekToEndOfFile()
+            try? handle.write(contentsOf: Data(line.utf8))
+            try? handle.close()
+        }
+    }
+
+    func clearError() {
+        errorText = nil
+        stageMessage = nil
+    }
+}
+
+extension Array where Element == String {
+    func value(for flag: String) -> String? {
+        guard let index = firstIndex(of: flag), indices.contains(index + 1) else { return nil }
+        return self[index + 1]
+    }
+}
