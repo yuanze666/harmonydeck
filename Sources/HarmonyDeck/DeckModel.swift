@@ -595,11 +595,8 @@ final class DeckModel: ObservableObject {
         }
         guard selectedDeviceID != nil else { return }
         guard h264Active else { return }
-        perform(
-            "uitest uiInput longClick \(Int(point.x)) \(Int(point.y))",
-            fallback: "uinput -T -l \(Int(point.x)) \(Int(point.y))",
-            label: "长按"
-        )
+        h264.longPress(point)
+        log(.command, "长按 · \(Int(point.x)), \(Int(point.y))")
     }
 
     func swipe(from start: CGPoint, to end: CGPoint, durationMS: Int) {
@@ -621,15 +618,13 @@ final class DeckModel: ObservableObject {
     }
 
     private func legacySwipe(from start: CGPoint, to end: CGPoint, durationMS: Int) {
-        let x1 = Int(start.x), y1 = Int(start.y)
-        let x2 = Int(end.x), y2 = Int(end.y)
         let duration = max(80, min(1200, durationMS))
-        perform(
-            "uinput -T -m \(x1) \(y1) \(x2) \(y2) 0 \(duration)",
-            fallback: "uitest uiInput swipe \(x1) \(y1) \(x2) \(y2) \(duration)",
-            label: "滑动"
-        )
-        log(.command, "滑动 · \(x1),\(y1) → \(x2),\(y2) · \(duration)ms · 经典")
+        guard h264Active else { return }
+        // A complete down/move/up gesture, not just a move. The previous
+        // "uinput -T -m" call only moved the touch point and the phone
+        // correctly ignored it; the agent path sends the whole gesture.
+        h264.swipe(from: start, to: end, durationMS: duration)
+        log(.command, "滑动 · \(Int(start.x)),\(Int(start.y)) → \(Int(end.x)),\(Int(end.y)) · \(duration)ms · 经典")
     }
 
     func scroll(_ delta: CGFloat, at point: CGPoint) {

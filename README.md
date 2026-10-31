@@ -19,7 +19,7 @@
 | 单击 / 长按 / 拖动 | ✅ | 走 uitest agent（约 10–30ms）；拖动实时发送 `touchMove` |
 | 返回 / 桌面 / 多任务 / 音量 / 电源 / 唤醒 | ✅ | `uinput -K`，回退 `uitest keyEvent` |
 | 中文文本输入 | ✅ | `uitest uiInput inputText/text` |
-| 滚轮上下滑 | ✅ | 节流后转成 `uinput -T -m` 滑动 |
+| 滚轮上下滑 | ✅ | 转成 agent 的完整 `touchDown/Move/Up` 手势 |
 | 保持 Mac 不休眠、长时间会话 | ✅ | 无时长限制，流式中持有 `beginActivity` |
 | 设备信息 / 保存画面 / 诊断日志 | ✅ | 全部本地完成；保存的是当前 H.264 帧 |
 | 演示模式（无手机） | ✅ | 本地渲染的 HarmonyOS 风格界面 |
@@ -74,8 +74,8 @@ $PATH 中的 hdc
 
 - **单击画面** = 轻触手机。
 - **按住不动 ≥ 0.55 s** = 长按。
-- **拖动** = 松开时发送一次完整滑动（经典路径，手机自己识别手势和甩动惯性）。
-- **滚轮 / 触控板双指** = 上下滑动，90 ms 合并成一次原生滑动。
+- **拖动** = 松开时发送一次完整滑动（按下 → 移动 → 抬起），手机自己识别手势和甩动惯性。
+- **滚轮 / 触控板双指** = 上下滑动，90 ms 合并成一次完整手势。
 - **底部按键** = 返回、桌面、多任务、音量 ±、电源、唤醒。
 - **文字输入**：先轻触手机上的输入框，再在 Mac 底部输入框打字，回车发送。
 - 顶部可暂停/继续画面、保存当前帧、查看设备信息。
@@ -91,7 +91,7 @@ $PATH 中的 hdc
 │   ├─ hdc fport ──► scrcpy_grpc_socket (H.264)       │
 │   ├─ HosStream.java ── gRPC 取流 / 心跳 IDR          │
 │   ├─ AVSampleBufferDisplayLayer → 60fps 画面         │
-│   ├─ hdc shell "uinput -T -c/-m ..." (经典触摸)      │
+│   ├─ uinput -T -c ...（轻触）/ agent D-M-U（滑动）   │
 │   └─ hdc -t <sn> shell "uinput -K -d 2 -u 2"        │
 └─────────────────────────┬───────────────────────────┘
                           │ USB / TCP
@@ -118,16 +118,16 @@ AVSampleBufferDisplayLayer (VideoToolbox)  →  60fps 画面
 
 - 服务器以 `-frameRate 120` 启动，HOScrcpy 的 `frameRefreshInterval` 变成 1，实测 **60.0–60.5 fps**。
 - 静态画面时 HOScrcpy 不推流，Java 桥每 1 秒请求一次 IDR 保活；点击/滑动时自然满帧。
-- 鼠标控制默认走**经典路径**：松开时发一次完整 `uinput` 触摸，单次约 **0.2–0.5 s**；手机自己识别手势和甩动惯性。底部上滑单独处理为短 Home 手势，避免进入多任务。
+- 鼠标控制：轻触走 `uinput -T -c`；滑动/长按/滚轮走 uitest agent 的**完整** `touchDown → touchMove* → touchUp`，手机自己识别手势和甩动惯性。底部上滑单独处理为短 Home 手势，避免进入多任务。注意：`uinput -T -m` 只移动触点、不产生按下/抬起，HarmonyOS 会忽略，不能当滑动用。
 - 需要 DevEco Studio 的组件；App **不内置**，运行时从安装目录读取。组件缺失或启动失败会显示错误并提供重试，不会回退截图。
 
 ### 输入通道
 
 | 动作 | 主通道 | 备用通道 |
 |---|---|---|
-| 轻触（H.264） | `uinput -T -c x y` | `uitest uiInput click x y` · 约 0.2–0.5 s |
-| 滑动 | `uinput -T -m x1 y1 x2 y2 0 duration` | `uitest uiInput swipe ...` · 松开时一次 |
-| 长按 | `uitest uiInput longClick x y` | `uinput -T -l x y` |
+| 轻触（H.264） | `uinput -T -c x y` | `uitest uiInput click x y` |
+| 滑动 | agent `touchDown → touchMove* → touchUp` | `uinput -T -g`（需 ≥1 s，慢） |
+| 长按 | agent `touchDown` + 700 ms + `touchUp` | `uitest uiInput longClick x y` |
 | 返回/桌面 | `uinput -K -d 2/1` | `uitest uiInput keyEvent Back/Home` |
 | 多任务 | `uinput -K -d 2720` | `uitest keyEvent 2720` |
 | 音量/电源 | `uinput -K -d 16/17/18` | `uitest keyEvent 16/17/Power` |
