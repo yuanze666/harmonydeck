@@ -256,6 +256,8 @@ final class H264StreamController {
     private var stderrPipe: Pipe?
     private var stdinPipe: Pipe?
     private let inputQueue = DispatchQueue(label: "com.harmonydeck.h264-input")
+    private let flickLock = NSLock()
+    private var flickGeneration = 0
     private var moveInFlight = false
     private var lastMoveSent = Date.distantPast
     private var stderrTail = ""
@@ -320,6 +322,7 @@ final class H264StreamController {
     // MARK: - Low-latency touch
 
     func touchDown(_ point: CGPoint) {
+        cancelFlick()
         let x = Int(point.x)
         let y = Int(point.y)
         inputQueue.async { [weak self] in
@@ -350,6 +353,7 @@ final class H264StreamController {
     }
 
     func touchUp(_ point: CGPoint) {
+        cancelFlick()
         let x = Int(point.x)
         let y = Int(point.y)
         inputQueue.async { [weak self] in
@@ -366,8 +370,9 @@ final class H264StreamController {
             touchUp(point)
             return
         }
+        let token = beginFlick()
         inputQueue.async { [weak self] in
-            guard let self else { return }
+            guard let self, self.isCurrentFlick(token) else { return }
             let maxX = self.nativeSize.width > 0 ? self.nativeSize.width - 1 : 100_000
             let maxY = self.nativeSize.height > 0 ? self.nativeSize.height - 1 : 100_000
             var x = min(max(point.x, 0), maxX)
@@ -380,6 +385,7 @@ final class H264StreamController {
             var vx = velocity.dx
             var vy = velocity.dy
             for _ in 0..<20 {
+                guard self.isCurrentFlick(token) else { return }
                 x = min(max(x + vx * 0.10, 0), maxX)
                 y = min(max(y + vy * 0.10, 0), maxY)
                 self.sendTouch("M", Int(x), Int(y))
@@ -390,11 +396,13 @@ final class H264StreamController {
             // A short stationary hold before lifting prevents the system
             // from adding a second, uncontrolled fling.
             Thread.sleep(forTimeInterval: 0.025)
+            guard self.isCurrentFlick(token) else { return }
             self.sendTouch("U", Int(x), Int(y))
         }
     }
 
     func tap(_ point: CGPoint) {
+        cancelFlick()
         let x = Int(point.x)
         let y = Int(point.y)
         inputQueue.async { [weak self] in
@@ -405,6 +413,7 @@ final class H264StreamController {
     }
 
     func doubleTap(_ point: CGPoint) {
+        cancelFlick()
         let x = Int(point.x)
         let y = Int(point.y)
         inputQueue.async { [weak self] in
@@ -418,6 +427,7 @@ final class H264StreamController {
     }
 
     func longPress(_ point: CGPoint, durationMS: Int = 700) {
+        cancelFlick()
         let x = Int(point.x)
         let y = Int(point.y)
         inputQueue.async { [weak self] in
@@ -428,6 +438,7 @@ final class H264StreamController {
     }
 
     func swipe(from start: CGPoint, to end: CGPoint, durationMS: Int) {
+        cancelFlick()
         let fromX = Int(start.x)
         let fromY = Int(start.y)
         let toX = Int(end.x)
@@ -447,6 +458,25 @@ final class H264StreamController {
             // fling/inertia instead of a 1:1 scroll.
             self?.sendTouch("U", toX, toY)
         }
+    }
+
+    private func beginFlick() -> Int {
+        flickLock.lock()
+        defer { flickLock.unlock() }
+        flickGeneration += 1
+        return flickGeneration
+    }
+
+    private func cancelFlick() {
+        flickLock.lock()
+        flickGeneration += 1
+        flickLock.unlock()
+    }
+
+    private func isCurrentFlick(_ token: Int) -> Bool {
+        flickLock.lock()
+        defer { flickLock.unlock() }
+        return token == flickGeneration
     }
 
     private func sendTouch(_ code: String, _ x: Int, _ y: Int) {

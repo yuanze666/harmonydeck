@@ -19,7 +19,7 @@
 | USB 连接 / 自动发现设备 | ✅ | `hdc list targets -v` |
 | 无线连接 | 🟡 | hdc TCP 可连通；Wi-Fi H.264 可用，60fps 取决于链路质量 |
 | 实时画面 | ✅ | **60fps H.264**，无截图回退 |
-| 单击 / 长按 / 拖动 | ✅ | 走 uitest agent（约 10–30ms）；拖动实时发送 `touchMove` |
+| 单击 / 长按 / 拖动 | ✅ | 走 uitest agent（约 10–30ms）；按下/移动/抬起实时发送；水平滑动不追加惯性尾 |
 | 返回 / 桌面 / 多任务 / 音量 / 电源 / 唤醒 | ✅ | `uinput -K`，回退 `uitest keyEvent` |
 | 中文文本输入 | ✅ | `uitest uiInput inputText/text` |
 | 滚轮上下滑 | ✅ | 双指/滚轮实时 `touchDown → Move* → Up`，不再等 90ms 合并 |
@@ -78,7 +78,7 @@ $PATH 中的 hdc
 
 - **单击画面** = 轻触手机。
 - **按住不动 ≥ 0.55 s** = 长按。
-- **拖动** = 按下立即 `touchDown`，拖动中约 60Hz 发送 `touchMove`，松开 `touchUp`；快速甩动追加一小段衰减尾，慢拖保持 1:1。
+- **拖动** = 按下立即 `touchDown`，拖动中约 60Hz 发送 `touchMove`，松开 `touchUp`；竖向快速甩动追加一小段衰减尾；左右滑动直接抬起，不再追加尾段；慢拖保持 1:1。
 - **滚轮 / 触控板双指** = 上下滑动；按下即 touchDown，滚动中实时 touchMove，停手 120ms 后 touchUp。
 - **底部按键** = 返回、桌面、多任务、音量 ±、电源、唤醒。
 - **简约模式** = 顶部「简约模式」或 ⌘⇧M 进入；窗口收缩到手机宽度，保留原生 macOS 标题栏可拖动，两侧按键以独立悬浮面板显示；退出按钮悬浮在手机右上角；最小化时侧键自动隐藏，恢复后重新出现；退出按钮 / ⌘⇧M / Esc 返回完整界面。
@@ -123,7 +123,7 @@ AVSampleBufferDisplayLayer (VideoToolbox)  →  60fps 画面
 
 - 服务器以 `-frameRate 120` 启动，HOScrcpy 的 `frameRefreshInterval` 变成 1，实测 **60.0–60.5 fps**。
 - 静态画面时 HOScrcpy 不推流，Java 桥每 1 秒请求一次 IDR 保活；点击/滑动时自然满帧。
-- 鼠标控制：按下立即走 agent 的 `touchDown`，拖动中约 60Hz 发送 `touchMove`，松开 `touchUp`；快速甩动追加短衰减尾，慢拖保持 1:1。底部上滑单独处理为短 Home 手势，避免进入多任务。注意：`uinput -T -m` 只移动触点、不产生按下/抬起，HarmonyOS 会忽略，不能当滑动用。
+- 鼠标控制：按下立即走 agent 的 `touchDown`，拖动中约 60Hz 发送 `touchMove`，松开 `touchUp`；竖向快速甩动追加短衰减尾，左右滑动直接抬起；慢拖保持 1:1。底部上滑单独处理为短 Home 手势，避免进入多任务。注意：`uinput -T -m` 只移动触点、不产生按下/抬起，HarmonyOS 会忽略，不能当滑动用。
 - 需要 DevEco Studio 的组件；App **不内置**，运行时从安装目录读取。组件缺失或启动失败会显示错误并提供重试，不会回退截图。
 
 ### 输入通道
