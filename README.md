@@ -153,7 +153,7 @@ Mac                                              HarmonyOS 手机
 
 ## 兼容性与已知限制
 
-**已实测**：HarmonyOS 7 / HarmonyOS 7.0.0.111 / API 26 / 1320×2848 / 60Hz。
+**已实测**：HarmonyOS 7 / API 26 / 1320×2848 / 60Hz。
 
 - USB 下 60fps H.264、实时拖动、双指滚动、中文输入可用。
 - Wi-Fi / 手机热点下 H.264 可用，但平均帧率会受 2.4GHz、干扰、省电策略影响；追求稳定 60fps 请用 USB 或 5GHz。
