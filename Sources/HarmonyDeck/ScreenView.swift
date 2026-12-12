@@ -428,6 +428,7 @@ private final class CaptureNSView: NSView {
     private var scrollAccumulator: CGFloat = 0
     private var scrollPoint: CGPoint = .zero
     private var scrollTimer: Timer?
+    private var scrollMonitor: Any?
 
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
@@ -503,7 +504,8 @@ private final class CaptureNSView: NSView {
                 let velocity = CGVector(dx: (point.x - start.x) / elapsed,
                                         dy: (point.y - start.y) / elapsed)
                 let speed = hypot(velocity.dx, velocity.dy)
-                if speed > 550 {
+                let horizontal = abs(velocity.dx) > abs(velocity.dy) * 1.1
+                if speed > 550, !horizontal {
                     handler?(.flick(start, point, velocity))
                 } else {
                     handler?(.touchMove(point))
@@ -539,10 +541,44 @@ private final class CaptureNSView: NSView {
         hasDragged = false
     }
 
-    override func scrollWheel(with event: NSEvent) {
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if let monitor = scrollMonitor {
+            NSEvent.removeMonitor(monitor)
+            scrollMonitor = nil
+        }
+        guard window != nil else { return }
+        // Scroll events can be taken by the layer-backed video view instead of
+        // this overlay. Route them by cursor position so two-finger scroll
+        // always reaches the phone area.
+        scrollMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+            guard let self, let window = self.window, event.window === window else {
+                return event
+            }
+            let point = self.convert(event.locationInWindow, from: nil)
+            guard self.bounds.contains(point) else { return event }
+            if !window.isKeyWindow {
+                window.makeKey()
+            }
+            self.emitScroll(event)
+            return nil
+        }
+    }
+
+    deinit {
+        if let monitor = scrollMonitor {
+            NSEvent.removeMonitor(monitor)
+        }
+    }
+
+    private func emitScroll(_ event: NSEvent) {
         let delta = -event.scrollingDeltaY
         guard abs(delta) > 0.1 else { return }
         handler?(.scroll(delta, location(of: event)))
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        emitScroll(event)
     }
 
     private func location(of event: NSEvent) -> CGPoint {
