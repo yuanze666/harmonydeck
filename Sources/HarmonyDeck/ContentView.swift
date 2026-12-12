@@ -96,7 +96,7 @@ private struct WindowTransparency: NSViewRepresentable {
                 frame.origin.x += (frame.width - target.width) / 2
                 frame.origin.y += (frame.height - target.height) / 2
                 frame.size = target
-                if let visible = window.screen?.visibleFrame {
+                if let visible = window.screen?.visibleFrame ?? NSScreen.main?.visibleFrame {
                     frame.origin.x = max(visible.minX, min(frame.origin.x, visible.maxX - target.width))
                     frame.origin.y = max(visible.minY, min(frame.origin.y, visible.maxY - target.height))
                 }
@@ -107,7 +107,11 @@ private struct WindowTransparency: NSViewRepresentable {
             window.contentMinSize = NSSize(width: 1120, height: 760)
             SimplePanelsController.shared.hide()
             let key = ObjectIdentifier(window)
-            if let saved = Self.savedFrames.removeValue(forKey: key) {
+            if var saved = Self.savedFrames.removeValue(forKey: key) {
+                if let visible = window.screen?.visibleFrame ?? NSScreen.main?.visibleFrame {
+                    saved.origin.x = max(visible.minX, min(saved.origin.x, visible.maxX - saved.width))
+                    saved.origin.y = max(visible.minY, min(saved.origin.y, visible.maxY - saved.height))
+                }
                 window.setFrame(saved, display: true, animate: false)
             }
         }

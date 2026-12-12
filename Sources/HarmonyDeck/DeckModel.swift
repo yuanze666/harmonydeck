@@ -34,7 +34,6 @@ final class DeckModel: ObservableObject {
     @Published var lastTouch: CGPoint?
     private var scrollTouchActive = false
     private var scrollTouchPoint: CGPoint = .zero
-    private var scrollAccumulator: CGFloat = 0
     private var scrollEndTask: Task<Void, Never>?
 
     // Input / info
@@ -82,6 +81,7 @@ final class DeckModel: ObservableObject {
             self.h264Active = false
             self.h264Starting = false
             self.isStreaming = false
+            self.resetScrollTouch()
             self.fps = 0
             self.endActivity()
             self.log(.error, "60fps 流退出：\(log.suffix(4000))")
@@ -514,6 +514,7 @@ final class DeckModel: ObservableObject {
             }
             return
         }
+        resetScrollTouch()
         h264.stop()
         h264Active = false
         h264Starting = true
@@ -651,6 +652,7 @@ final class DeckModel: ObservableObject {
         guard h264Active || h264Starting else { return }
         h264Active = false
         h264Starting = false
+        resetScrollTouch()
         h264.stop()
         isStreaming = false
         fps = 0
@@ -814,29 +816,43 @@ final class DeckModel: ObservableObject {
             return
         }
         guard selectedDeviceID != nil, pixelSize.height > 0, h264Active else { return }
-        let step = max(-380, min(380, delta * 2.0))
+        let step = max(-120, min(120, delta * 2.0))
         if abs(step) < 0.2 { return }
 
-        // Classic scroll path: merge a burst of wheel events into one native
-        // swipe, so the phone sees a real gesture rather than hundreds of
-        // separate touch moves.
-        scrollAccumulator += step
-        scrollTouchPoint = point
+        // Real-time two-finger scroll: keep one touch down and move it with
+        // the wheel stream. The previous implementation waited for 90 ms of
+        // idle and then ran one 120 ms swipe, which felt visibly delayed.
+        if !scrollTouchActive {
+            scrollTouchActive = true
+            scrollTouchPoint = CGPoint(
+                x: min(pixelSize.width - 8, max(8, point.x)),
+                y: min(pixelSize.height - 8, max(8, point.y))
+            )
+            h264.touchDown(scrollTouchPoint)
+            log(.command, "滚动 · 实时")
+        }
+
+        scrollTouchPoint.x = min(pixelSize.width - 8, max(8, point.x))
+        scrollTouchPoint.y = min(pixelSize.height - 8, max(8, scrollTouchPoint.y - step))
+        h264.touchMove(scrollTouchPoint)
+
         scrollEndTask?.cancel()
         scrollEndTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 90_000_000)
-            guard let self, !Task.isCancelled else { return }
-            let distance = max(-380, min(380, self.scrollAccumulator))
-            self.scrollAccumulator = 0
-            guard abs(distance) > 1 else { return }
-            let start = self.scrollTouchPoint
-            let end = CGPoint(
-                x: start.x,
-                y: min(self.pixelSize.height - 6, max(6, start.y - distance))
-            )
-            self.legacySwipe(from: start, to: end, durationMS: 120)
-            self.log(.command, "滚轮 · 经典滑动 \(Int(distance))")
+            try? await Task.sleep(nanoseconds: 120_000_000)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                guard let self, self.scrollTouchActive else { return }
+                self.scrollTouchActive = false
+                self.h264.touchUp(self.scrollTouchPoint)
+                self.log(.command, "滚动 · 实时结束")
+            }
         }
+    }
+
+    private func resetScrollTouch() {
+        scrollEndTask?.cancel()
+        scrollEndTask = nil
+        scrollTouchActive = false
     }
 
     func press(_ key: DeckKey) {
