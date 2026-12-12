@@ -256,6 +256,8 @@ final class H264StreamController {
     private var stderrPipe: Pipe?
     private var stdinPipe: Pipe?
     private let inputQueue = DispatchQueue(label: "com.harmonydeck.h264-input")
+    private var moveInFlight = false
+    private var lastMoveSent = Date.distantPast
     private var stderrTail = ""
     private var stderrLineBuffer = ""
     private var frames = 0
@@ -321,7 +323,9 @@ final class H264StreamController {
         let x = Int(point.x)
         let y = Int(point.y)
         inputQueue.async { [weak self] in
-            self?.sendTouch("D", x, y)
+            guard let self else { return }
+            self.moveInFlight = false
+            self.sendTouch("D", x, y)
         }
     }
 
@@ -329,7 +333,19 @@ final class H264StreamController {
         let x = Int(point.x)
         let y = Int(point.y)
         inputQueue.async { [weak self] in
-            self?.sendTouch("M", x, y)
+            guard let self else { return }
+            // The agent replies once per event. Do not queue a second move
+            // while the previous one is still in flight; otherwise a fast
+            // drag builds a backlog and the phone keeps moving after the
+            // mouse has stopped. A 80 ms stale timeout prevents a lost reply
+            // from freezing the drag permanently.
+            let now = Date()
+            if self.moveInFlight, now.timeIntervalSince(self.lastMoveSent) < 0.08 {
+                return
+            }
+            self.moveInFlight = true
+            self.lastMoveSent = now
+            self.sendTouch("M", x, y)
         }
     }
 
@@ -337,7 +353,9 @@ final class H264StreamController {
         let x = Int(point.x)
         let y = Int(point.y)
         inputQueue.async { [weak self] in
-            self?.sendTouch("U", x, y)
+            guard let self else { return }
+            self.moveInFlight = false
+            self.sendTouch("U", x, y)
         }
     }
 
@@ -521,7 +539,7 @@ final class H264StreamController {
         process.arguments = [
             "-Dcom.google.protobuf.use_unsafe_pre22_gencode=true",
             "-cp", runtime.classpath,
-            "HosStream", hdcPath, serial, String(port), String(bitRate)
+            "HosStream", hdcPath, serial, String(port), "120", "1", String(bitRate)
         ]
 
         let stdout = Pipe()
@@ -561,9 +579,13 @@ final class H264StreamController {
                     self.stderrLineBuffer.removeSubrange(...newline)
                     if line.hasPrefix("TOUCH ") {
                         let parts = line.split(separator: " ")
-                        if parts.count >= 2, parts[1] != "M",
-                           let last = parts.last,
-                           let ms = Int(last.dropLast(2)) {
+                        if parts.count >= 2, parts[1] == "touchMove" {
+                            self.inputQueue.async { [weak self] in
+                                self?.moveInFlight = false
+                            }
+                        } else if parts.count >= 2,
+                                  let last = parts.last,
+                                  let ms = Int(last.dropLast(2)) {
                             self.onInputLatency?(ms)
                         }
                     }

@@ -452,6 +452,11 @@ private final class CaptureNSView: NSView {
         // edge gesture, but fire it as soon as the pointer visibly moves up;
         // it is a deliberate exception to the classic release-time gesture.
         bottomGesture = point.y >= bounds.height * 0.94
+        if liveTouch, !bottomGesture {
+            touchActive = true
+            lastMoveSent = .distantPast
+            handler?(.touchDown(point))
+        }
     }
 
     override func mouseDragged(with event: NSEvent) {
@@ -464,9 +469,15 @@ private final class CaptureNSView: NSView {
             }
             return
         }
-        if hypot(point.x - start.x, point.y - start.y) > 2 {
+        let distance = hypot(point.x - start.x, point.y - start.y)
+        if distance > 2 {
             hasDragged = true
         }
+        guard liveTouch, touchActive else { return }
+        let now = Date()
+        guard now.timeIntervalSince(lastMoveSent) >= 0.016 else { return }
+        lastMoveSent = now
+        handler?(.touchMove(point))
     }
 
     override func mouseUp(with event: NSEvent) {
@@ -481,6 +492,33 @@ private final class CaptureNSView: NSView {
         let point = location(of: event)
         let duration = Date().timeIntervalSince(time)
         let distance = hypot(point.x - start.x, point.y - start.y)
+
+        if liveTouch, touchActive {
+            touchActive = false
+            if hasDragged || distance >= 8 {
+                // The finger is already down and moving on the phone. Add a
+                // short decaying tail for a fast flick; a slow drag simply
+                // releases at the final point.
+                let elapsed = max(duration, 0.06)
+                let velocity = CGVector(dx: (point.x - start.x) / elapsed,
+                                        dy: (point.y - start.y) / elapsed)
+                let speed = hypot(velocity.dx, velocity.dy)
+                if speed > 550 {
+                    handler?(.flick(start, point, velocity))
+                } else {
+                    handler?(.touchMove(point))
+                    handler?(.touchUp(point))
+                }
+            } else {
+                // Down/up at the same point is a native tap. Long press is
+                // also handled by the phone's own recognizer.
+                handler?(.touchUp(point))
+            }
+            pressStart = nil
+            pressTime = nil
+            hasDragged = false
+            return
+        }
 
         // Classic control path: one complete gesture is sent on release.
         // This is the same input behaviour as the first 60 fps build: tap,
